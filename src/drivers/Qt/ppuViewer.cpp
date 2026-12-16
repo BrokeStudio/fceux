@@ -1259,7 +1259,7 @@ void ppuPatternView_t::paintEvent(QPaintEvent *event)
 static int getPPU( unsigned int i )
 {
 	i &= 0x3FFF;
-	if (i < 0x2000)return VPage[(i) >> 10][(i)];
+	if (i < 0x2000)return VPage[(i) >> 9][(i)];
 	//NSF PPU Viewer crash here (UGETAB) (Also disabled by 'MaxSize = 0x2000')
 	if (GameInfo->type == GIT_NSF)
 		return 0;
@@ -1299,7 +1299,7 @@ static int writeMemPPU( unsigned int addr, int value )
 	addr &= 0x3FFF;
 	if (addr < 0x2000)
 	{
-		VPage[addr >> 10][addr] = value; //todo: detect if this is vrom and turn it red if so
+		VPage[addr >> 9][addr] = value; //todo: detect if this is vrom and turn it red if so
 	}
 	if ((addr >= 0x2000) && (addr < 0x3F00))
 	{
@@ -1559,28 +1559,28 @@ void FCEUD_UpdatePPUView(int scanline, int refreshchr)
 
 	if (refreshchr)
 	{
-		int i10, x10;
+		int i9, x9;
 		for (i = 0, x=0x1000; i < 0x1000; i++, x++)
 		{
-			i10 = i>>10;
-			x10 = x>>10;
+			i9 = i>>9;
+			x9 = x>>9;
 
-			if ( VPage[i10] == NULL )
+			if ( VPage[i9] == NULL )
 			{
 				continue;
 			}
-			chrcache0[i] = VPage[i10][i];
-			chrcache1[i] = VPage[x10][x];
+			chrcache0[i] = VPage[i9][i];
+			chrcache1[i] = VPage[x9][x];
 
 			if (debug_loggingCD) 
 			{
 				if (cdloggerVideoDataSize)
 				{
 					int addr;
-					addr = &VPage[i10][i] - CHRptr[0];
+					addr = &VPage[i9][i] - CHRptr[0];
 					if ((addr >= 0) && (addr < (int)cdloggerVideoDataSize))
 						logcache0[i] = cdloggervdata[addr];
-					addr = &VPage[x10][x] - CHRptr[0];
+					addr = &VPage[x9][x] - CHRptr[0];
 					if ((addr >= 0) && (addr < (int)cdloggerVideoDataSize))
 						logcache1[i] = cdloggervdata[addr];
 				}

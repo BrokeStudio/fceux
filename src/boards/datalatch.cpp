@@ -478,7 +478,7 @@ void Mapper218_Init(CartInfo *info)
 	static const uint8 mirrorings[] = {MI_V,MI_H,MI_0,MI_1};
 	SetupCartMirroring(mirrorings[info->mirrorAs2Bits],1,nullptr);
 
-	//cryptic logic to effect the CHR RAM mappings by mapping 1k blocks to NTARAM according to how the pins are wired
+	//cryptic logic to effect the CHR RAM mappings by mapping 512B blocks to NTARAM according to how the pins are wired
 	//this could be done by bit logic, but this is self-documenting
 	static const uint8 mapping[] = {
 		0,1,0,1,0,1,0,1, //mirrorAs2Bits==0
@@ -486,10 +486,12 @@ void Mapper218_Init(CartInfo *info)
 		0,0,0,0,1,1,1,1, //mirrorAs2Bits==2
 		0,0,0,0,0,0,0,0  //mirrorAs2Bits==3
 	};
-	for(int i=0;i<8;i++)
-		VPageR[i] = &NTARAM[mapping[info->mirrorAs2Bits*8+i] * 0x400] - i * 0x400;
+	for(int i=0;i<8;i++) {
+		uint8 *page = &NTARAM[mapping[info->mirrorAs2Bits*8+i] * 0x400] - i * 0x400;
+		VPageR[i*2] = VPageR[i*2+1] = page;
+	}
 
-	PPUCHRRAM = 0xFF;
+	PPUCHRRAM = 0xFFFF;
 }
 
 //------------------ Map 240 ---------------------------
