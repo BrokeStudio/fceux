@@ -84,18 +84,15 @@
 
 static void RainbowReset(void);
 
+// PRG banking
 static uint8 prg_rom_mode, prg_ram_mode;
 static uint16 prg[11]; // 0: $5000, 1: $6000, 2: $7000, 3: $8000, 4: $9000, etc
 
-static uint8 chr_chip, chr_spr_ext_mode, chr_mode;
+// CHR banking
+static uint8 chr_chip, chr_mode;
 static uint16 chr[16]; // 0: $0000, 1: $0200, 2: $0400, 3: $0800, 4: $0C00, etc
 
-static uint8 SPR_bank_offset;
-static uint8 SPR_bank[64];
-
-static uint8 audio_output;
-static uint8 audio_volume;
-
+// PRG/CHR Memory
 static uint32 PRGSIZE = 0;
 static uint32 CHRSIZE = 0;
 
@@ -116,11 +113,22 @@ static int CHRRAMSIZE = 0; // max 512 KiB
 
 extern uint8 *ExtraNTARAM;
 
-static uint8 fill_mode_tile;
-static uint8 fill_mode_attr;
-
+// ???
 static uint8 RNBWbattery = 0;
 static uint8 reset_step = 0;
+
+// Sprite extended mode
+static uint8 chr_spr_ext_mode;
+static uint8 SPR_bank_offset;
+static uint8 SPR_bank[64];
+
+// Audio
+static uint8 audio_output;
+static uint8 audio_volume;
+
+// Fill mode
+static uint8 fill_mode_tile;
+static uint8 fill_mode_attr;
 
 // Scanline IRQ
 static bool S_IRQ_enable, S_IRQ_pending, S_IRQ_in_frame, S_IRQ_HBlank;
@@ -146,6 +154,7 @@ static uint16 irq_address;
 static uint16 fpga_ram_auto_rw_address;
 static uint8 fpga_ram_auto_rw_increment;
 
+// Flash memory
 static uint8 flash_mode[2];
 static uint8 flash_sequence[2];
 static uint8 flash_id[2];
@@ -170,21 +179,75 @@ static SFORMAT FlashRegs[] =
 
 static SFORMAT RainbowStateRegs[] =
 		{
-				{prg, 11, "PRG"},
-				{chr, 16, "CHR"},
+				// PRG banking
+				{prg, 22, "PRG"},
 
+				{&prg_rom_mode, 1, "RPRM"},
+				{&prg_ram_mode, 1, "RWRM"},
+
+				// CHR banking
+				{chr, 32, "CHR"},
+				{&chr_mode, 1, "CHRM"},
+				{&chr_chip, 1, "CHRC"},
+
+				// Sprite extended mode
+				{&chr_spr_ext_mode, 1, "SPRE"},
+				{SPR_bank, 64, "SPRB"},
+				{&SPR_bank_offset, 1, "SPRO"},
+
+				// Nametables
+				{&RNBWHackNTbank, 5, "NTBK"},
+				{&RNBWHackNTcontrol, 5, "NTCT"},
+
+				// Background extended mode
+				{&RNBWHackBGBankOffset, 1, "BGBO"},
+
+				// Window split mode
+				{&RNBWHackSplitEnable, 1, "WENA"},
+				{&RNBWHackWindowXStartTile, 1, "WXST"},
+				{&RNBWHackWindowXEndTile, 1, "WXEN"},
+				// {&RNBWHackWindowYStart, 1, "WYST"},
+				// {&RNBWHackWindowYEnd, 1, "WYEN"},
+				{&RNBWHackSplitXScroll, 1, "WXSC"},
+				{&RNBWHackSplitYScroll, 1, "WYSC"},
+
+				// manque les bornes et le scroll de la fenêtre
+				// audio_output et audio_volume
+
+				// Fill mode
+				{&fill_mode_tile, 1, "FILI"},
+				{&fill_mode_attr, 1, "FILA"},
+
+				// Vector redirection
+				{&nmi_redirection, 1, "NMIE"},
+				{&irq_redirection, 1, "IRQE"},
+				{&nmi_address, 2, "NMIA"},
+				{&irq_address, 2, "IRQA"},
+
+				// FPGA RAM auto R/W
+				{&fpga_ram_auto_rw_address, 2, "FRWA"},
+				{&fpga_ram_auto_rw_increment, 1, "FRWI"},
+
+				// Audio
+				{&audio_output, 1, "AUDO"},
+				{&audio_volume, 1, "AUDV"},
+
+				// Scanline IRQ
 				{&S_IRQ_enable, 1, "PPUE"},
 				{&S_IRQ_pending, 1, "PPUP"},
 				{&S_IRQ_in_frame, 1, "PPUF"},
 				{&S_IRQ_HBlank, 1, "PPUH"},
 				{&S_IRQ_latch, 1, "PPUL"},
+				{&S_IRQ_jitter_counter, 1, "PPUJ"},
 				{&S_IRQ_offset, 1, "PPUO"},
 				{&S_IRQ_dot_count, 4, "PPUD"},
 				{&S_IRQ_ready, 1, "PPUR"},
 				{&S_IRQ_last_SL_triggered, 1, "PPUT"},
 
+				// CPU parity counter
 				{&C_parity_counter, 1, "CPAR"},
 
+				// CPU cycle IRQ
 				{&C_IRQ_enable, 1, "CPUE"},
 				{&C_IRQ_pending, 1, "CPUP"},
 				{&C_IRQ_reset, 1, "CPUR"},
@@ -1713,6 +1776,8 @@ static void RainbowReset(void)
 	RNBWHackNTcontrol[1] = 0;
 	RNBWHackNTcontrol[2] = 0;
 	RNBWHackNTcontrol[3] = 0;
+	RNBWHackNTbank[4] = 0;
+	RNBWHackNTcontrol[4] = 0x80;
 
 	// Scanline IRQ
 	S_IRQ_enable = false;
