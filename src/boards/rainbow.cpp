@@ -38,8 +38,8 @@
 #define MAPPER_PLATFORM_PCB 0
 #define MAPPER_PLATFORM_EMU 1
 #define MAPPER_PLATFORM_WEB 2
-#define MAPPER_VERSION_PROTOTYPE 0
-#define MAPPER_VERSION (MAPPER_PLATFORM_EMU << 5) | MAPPER_VERSION_PROTOTYPE
+#define MAPPER_VERSION 1
+#define MAPPER_PLATFORM_VERSION (MAPPER_PLATFORM_EMU << 5) | MAPPER_VERSION
 
 #define MIRR_VERTICAL 0b00		// VRAM
 #define MIRR_HORIZONTAL 0b01	// VRAM
@@ -306,132 +306,110 @@ static void RainbowIRQ(int a)
 	IRQEnd();
 }
 
+struct PRGMapping
+{
+	uint32 base;
+	uint32 size;
+	int chip;
+	uint32 bank;
+};
+
+static PRGMapping ResolvePRGMapping(uint32 address)
+{
+	unsigned int shift;
+	if (address < 0x8000)
+	{
+		switch (prg_ram_mode)
+		{
+		case PRG_RAM_MODE_0: // 8K
+			shift = 13;
+			break;
+
+		case PRG_RAM_MODE_1: // 4K + 4K
+			shift = 12;
+			break;
+
+		default:
+			return {};
+		}
+	}
+	else
+	{
+		switch (prg_rom_mode)
+		{
+		case PRG_ROM_MODE_0: // 32K
+			shift = 15;
+			break;
+
+		case PRG_ROM_MODE_1: // 16K + 16K
+			shift = 14;
+			break;
+
+		case PRG_ROM_MODE_2: // 16K + 8K + 8K
+			shift = address < 0xC000 ? 14 : 13;
+			break;
+
+		case PRG_ROM_MODE_3: // 8K + 8K + 8K + 8K
+			shift = 13;
+			break;
+
+		case PRG_ROM_MODE_4: // 4K + 4K + 4K + 4K + 4K + 4K + 4K + 4K
+			shift = 12;
+			break;
+
+		default:
+			return {};
+		}
+	}
+
+	const uint32 size = 1 << shift;
+	const uint32 base = address & ~(size - 1);
+	const uint16 selection = prg[(base - 0x5000) >> 12];
+
+	if (!(selection & 0x8000))
+		return {base, size, PRG_ROM_CHIP, selection & 0x7FFFu};
+
+	if (base < 0x8000)
+	{
+		if (selection & 0x4000)
+			return {base, size, FPGA_RAM_CHIP, selection & ((FPGA_RAMSIZE >> shift) - 1)};
+
+		return {base, size, PRG_RAM_CHIP, selection & ((0x80000u >> shift) - 1)};
+	}
+
+	// Let setprg*r mirror the bank against the installed WRAM size.
+	return {base, size, PRG_RAM_CHIP, selection & 0x07FFu};
+}
+
 static void Sync(void)
 {
 	uint8 cart_chr_map;
 
-	// $8000-$FFFF
-
-	// 32K
-	if (prg_rom_mode == PRG_ROM_MODE_0)
+	for (uint32 address = 0x6000; address < 0x10000;)
 	{
-		// PRG-ROM
-		if (!(prg[3] & 0x8000))
-			setprg32r(PRG_ROM_CHIP, 0x8000, prg[3] & 0x7FFF);
-		// WRAM
-		if (prg[3] & 0x8000)
-			setprg32r(PRG_RAM_CHIP, 0x8000, 0);
-	}
-
-	// 16K + 16K
-	if (prg_rom_mode == PRG_ROM_MODE_1)
-	{
-		// PRG-ROM
-		if (!(prg[3] & 0x8000))
-			setprg16r(PRG_ROM_CHIP, 0x8000, prg[3] & 0x7FFF);
-		// WRAM
-		if (prg[3] & 0x8000)
-			setprg16r(PRG_RAM_CHIP, 0x8000, prg[3] & 0x01);
-
-		// PRG-ROM
-		if (!(prg[7] & 0x8000))
-			setprg16r(PRG_ROM_CHIP, 0xC000, prg[7] & 0x7FFF);
-		// WRAM
-		if (prg[7] & 0x8000)
-			setprg16r(PRG_RAM_CHIP, 0xC000, prg[7] & 0x01);
-	}
-
-	// 16K + 8K + 8K
-	if (prg_rom_mode == PRG_ROM_MODE_2)
-	{
-		// PRG-ROM
-		if (!(prg[3] & 0x8000))
-			setprg16r(PRG_ROM_CHIP, 0x8000, prg[3] & 0x7FFF);
-		// WRAM
-		if (prg[3] & 0x8000)
-			setprg16r(PRG_RAM_CHIP, 0x8000, prg[3] & 0x01);
-
-		// PRG-ROM
-		if (!(prg[7] & 0x8000))
-			setprg8r(PRG_ROM_CHIP, 0xc000, prg[7] & 0x7FFF);
-		// WRAM
-		if (prg[7] & 0x8000)
-			setprg8r(PRG_RAM_CHIP, 0xc000, prg[7] & 0x03);
-
-		// PRG-ROM
-		if (!(prg[9] & 0x8000))
-			setprg8r(PRG_ROM_CHIP, 0xe000, prg[9] & 0x7FFF);
-		// WRAM
-		if (prg[9] & 0x8000)
-			setprg8r(PRG_RAM_CHIP, 0xe000, prg[9] & 0x03);
-	}
-
-	// 8K + 8K + 8K + 8K
-	if (prg_rom_mode == PRG_ROM_MODE_3)
-	{
-		for (uint8 i = 0; i < 4; i++)
+		const PRGMapping mapping = ResolvePRGMapping(address);
+		switch (mapping.size)
 		{
-			// PRG-ROM
-			if (!(prg[3 + i * 2] & 0x8000))
-				setprg8r(PRG_ROM_CHIP, 0x8000 + 0x2000 * i, prg[3 + i * 2] & 0x7FFF);
-			// WRAM
-			if (prg[3 + i * 2] & 0x8000)
-				setprg8r(PRG_RAM_CHIP, 0x8000 + 0x2000 * i, prg[3 + i * 2] & 0x03);
+		case 0x1000:
+			setprg4r(mapping.chip, mapping.base, mapping.bank);
+			break;
+
+		case 0x2000:
+			setprg8r(mapping.chip, mapping.base, mapping.bank);
+			break;
+
+		case 0x4000:
+			setprg16r(mapping.chip, mapping.base, mapping.bank);
+			break;
+
+		case 0x8000:
+			setprg32r(mapping.chip, mapping.base, mapping.bank);
+			break;
 		}
-	}
 
-	// 4K + 4K + 4K + 4K + 4K + 4K + 4K + 4K
-	if (prg_rom_mode == PRG_ROM_MODE_4)
-	{
-		for (uint8 i = 0; i < 8; i++)
-		{
-			// PRG-ROM
-			if (!(prg[3 + i] & 0x8000))
-				setprg4r(PRG_ROM_CHIP, 0x8000 + 0x1000 * i, prg[3 + i] & 0x7FFF);
-			// WRAM
-			if (prg[3 + i] & 0x8000)
-				setprg4r(PRG_RAM_CHIP, 0x8000 + 0x1000 * i, prg[3 + i] & 0x07);
-		}
-	}
-
-	// $6000-$7FFF
-
-	// 8K
-	if (prg_ram_mode == PRG_RAM_MODE_0)
-	{
-		// WRAM
-		if (((prg[1] & 0xC000) >> 14) == 2)
-			setprg8r(PRG_RAM_CHIP, 0x6000, prg[1] & 0x3F);
-		// FPGA-RAM
-		if (((prg[1] & 0xC000) >> 14) == 3)
-			setprg8r(FPGA_RAM_CHIP, 0x6000, 0);
-		// PRG-ROM
-		if (((prg[1] & 0x8000) >> 15) == 0)
-			setprg8r(PRG_ROM_CHIP, 0x6000, prg[1] & 0x7FFF);
-	}
-
-	// 4K
-	if (prg_ram_mode == PRG_RAM_MODE_1)
-	{
-		// WRAM
-		if (((prg[1] & 0xC000) >> 14) == 2)
-			setprg4r(PRG_RAM_CHIP, 0x6000, prg[1] & 0x7F);
-		// FPGA-RAM
-		if (((prg[1] & 0xC000) >> 14) == 3)
-			setprg4r(FPGA_RAM_CHIP, 0x6000, prg[1] & 0x01);
-		// PRG-ROM
-		if (((prg[1] & 0x8000) >> 15) == 0)
-			setprg4r(PRG_ROM_CHIP, 0x6000, prg[1] & 0x7FFF);
-
-		// WRAM
-		if (((prg[2] & 0xC000) >> 14) == 2)
-			setprg4r(PRG_RAM_CHIP, 0x7000, prg[2] & 0x7F);
-		// FPGA-RAM
-		if (((prg[2] & 0xC000) >> 14) == 3)
-			setprg4r(FPGA_RAM_CHIP, 0x7000, prg[2] & 0x01);
-		// PRG-ROM
-		if (((prg[2] & 0xC000) >> 15) == 0)
-			setprg4r(PRG_ROM_CHIP, 0x7000, prg[2] & 0x7FFF);
+		if (!mapping.size)
+			break;
+		address += mapping.size;
 	}
 
 	// $5000-$5fff - 4K FPGA-RAM
@@ -597,7 +575,7 @@ static DECLFR(RNBW_0x4100Rd)
 		return retval;
 	}
 	case 0x4160:
-		return MAPPER_VERSION;
+		return MAPPER_PLATFORM_VERSION;
 	case 0x4161:
 		return (S_IRQ_pending ? 0x80 : 0) | (C_IRQ_pending ? 0x40 : 0);
 
@@ -1649,114 +1627,18 @@ void RainbowFlash(uint8 chip, uint32 flash_addr, uint8 V)
 
 static DECLFW(RNBW_0x6000Wr)
 {
-	if ((A < 0x6000) || A > (0xFFFF))
+	if (A < 0x6000 || A > 0xFFFF)
 		return;
 
-	uint32 flash_addr = A;
-	uint8 prg_idx;
-
-	if ((A >= 0x6000) & (A < 0x8000))
+	const PRGMapping mapping = ResolvePRGMapping(A);
+	if (mapping.chip != PRG_ROM_CHIP)
 	{
-		switch (prg_ram_mode)
-		{
-		case PRG_RAM_MODE_0:
-			// 8K
-			if (((prg[1] & 0x8000) >> 14) != 0)
-				return CartBW(A, V); // FPGA_RAM or WRAM
-
-			// PRG-ROM
-			flash_addr &= 0x1FFF;
-			flash_addr |= (prg[1] & 0x7FFF) << 13;
-
-			break;
-		case PRG_RAM_MODE_1:
-			// 2 x 4K
-			prg_idx = ((A >> 12) & 0x07) - 5;
-			if (((prg[prg_idx] & 0x8000) >> 14) != 0)
-				return CartBW(A, V); // FPGA_RAM or WRAM
-
-			// PRG-ROM
-			flash_addr &= 0x1FFF;
-			flash_addr |= (prg[prg_idx] & 0x7FFF) << 13;
-
-			break;
-		}
+		CartBW(A, V);
+		return;
 	}
-	else if ((A >= 0x8000) & (A <= 0xFFFF))
-	{
-		switch (prg_rom_mode)
-		{
-		case PRG_ROM_MODE_0:
-			// 32K
-			if ((prg[3] >> 14) != 0)
-				return CartBW(A, V); // WRAM
 
-			// PRG-ROM
-			flash_addr &= 0x7FFF;
-			flash_addr |= (prg[3] & 0x7FFF) << 15;
-
-			break;
-		case PRG_ROM_MODE_1:
-			// 2 x 16K
-			prg_idx = ((A >> 12) & 0x04) + 3;
-			if ((prg[prg_idx] >> 14) != 0)
-				return CartBW(A, V); // WRAM
-
-			// PRG-ROM
-			flash_addr &= 0x3FFF;
-			flash_addr |= (prg[prg_idx] & 0x7FFF) << 14;
-
-			break;
-		case PRG_ROM_MODE_2:
-			if ((A >= 0x8000) & (A <= 0xBFFF))
-			{
-				// 16K
-				if ((prg[3] >> 14) != 0)
-					return CartBW(A, V); // WRAM
-
-				// PRG-ROM
-				flash_addr &= 0x3FFF;
-				flash_addr |= (prg[3] & 0x3F) << 14;
-			}
-			else if ((A >= 0xC000) & (A <= 0xFFFF))
-			{
-				// 2 x 8K
-				prg_idx = ((A >> 12) & 0x06) + 3;
-				if ((prg[prg_idx] >> 14) != 0)
-					return CartBW(A, V); // WRAM
-
-				// PRG-ROM
-				flash_addr &= 0x1FFF;
-				flash_addr |= (prg[prg_idx] & 0x7FFF) << 13;
-			}
-			break;
-		case PRG_ROM_MODE_3:
-			// 4 x 8K
-			prg_idx = ((A >> 12) & 0x06) + 3;
-			if ((prg[prg_idx] >> 14) != 0)
-				return CartBW(A, V); // WRAM
-
-			// PRG-ROM
-			flash_addr &= 0x1FFF;
-			flash_addr |= (prg[prg_idx] & 0x7FFF) << 13;
-
-			break;
-		case PRG_ROM_MODE_4:
-			// 8 x 4K
-			prg_idx = ((A >> 12) & 0x07) + 3;
-
-			if ((prg[prg_idx] >> 14) != 0)
-				return CartBW(A, V); // WRAM
-
-			// PRG-ROM
-			flash_addr &= 0x0FFF;
-			flash_addr |= (prg[prg_idx] & 0x7FFF) << 13;
-			break;
-
-		default:
-			return CartBW(A, V);
-		}
-	}
+	// Wrap at the same flash capacity used by SetupCartPRGMapping.
+	const uint32 flash_addr = (mapping.bank * mapping.size + (A - mapping.base)) & (PRG_FLASHROMSIZE - 1);
 	RainbowFlash(CHIP_TYPE_PRG, flash_addr, V);
 }
 
