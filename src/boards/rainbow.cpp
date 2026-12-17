@@ -647,6 +647,8 @@ static DECLFR(RNBW_0x4100Rd)
 	}
 }
 
+uint8 RainbowFlashID(uint8 chip, uint32 A);
+
 static DECLFR(RNBW_0x4800Rd)
 {
 	if (nmi_redirection)
@@ -664,6 +666,9 @@ static DECLFR(RNBW_0x4800Rd)
 		if (A == 0xFFFF)
 			return irq_address >> 8;
 	}
+
+	if (A >= 0x6000 && flash_id[CHIP_TYPE_PRG])
+		return RainbowFlashID(CHIP_TYPE_PRG, A);
 
 	return CartBR(A);
 }
@@ -1187,20 +1192,12 @@ uint8 FASTCALL RainbowFlashChrID(uint32 A)
 	return RainbowFlashID(CHIP_TYPE_CHR, A);
 }
 
-static DECLFR(RainbowFlashPrgID)
-{
-	return RainbowFlashID(CHIP_TYPE_PRG, A);
-}
-
 void RainbowFlashIDEnter(uint8 chip)
 {
 	switch (chip)
 	{
 	case CHIP_TYPE_PRG:
-		if (flash_id[chip])
-			return;
 		flash_id[chip] = 1;
-		SetReadHandler(0x6000, 0xFFFF, RainbowFlashPrgID);
 		break;
 	case CHIP_TYPE_CHR:
 		if (CHR_FLASHROM == NULL)
@@ -1220,10 +1217,7 @@ void RainbowFlashIDExit(uint8 chip)
 	switch (chip)
 	{
 	case CHIP_TYPE_PRG:
-		if (!flash_id[chip])
-			return;
 		flash_id[chip] = 0;
-		SetReadHandler(0x6000, 0xFFFF, RNBW_0x4800Rd);
 		break;
 	case CHIP_TYPE_CHR:
 		if (!flash_id[chip])
