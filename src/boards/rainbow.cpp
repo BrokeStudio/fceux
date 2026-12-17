@@ -25,6 +25,7 @@
 #include "mapinc.h"
 #include "rainbow.h"
 #include "../ines.h"
+#include "rainbow_esp.h"
 #include "RNBW/bootrom_chr.h"
 
 #include <algorithm>
@@ -133,6 +134,7 @@ static uint8 oamCodeLocked;
 // Audio
 static uint8 audio_output;
 static uint8 audio_volume;
+static uint8 rx_address, tx_address, rx_index;
 
 // Scanline IRQ
 static bool S_IRQ_enable, S_IRQ_pending, S_IRQ_in_frame, S_IRQ_HBlank;
@@ -159,9 +161,8 @@ static uint16 irq_address;
 static uint16 fpga_ram_auto_rw_address;
 static uint8 fpga_ram_auto_rw_increment;
 
-// The mapper latches these registers even without an ESP attached.
-static bool esp_enable, esp_irq_enable;
-static uint8 rx_address, tx_address;
+// ESP message IRQ
+static uint8 ESP_IRQ_pending;
 
 // Flash memory
 static uint8 flash_mode[2];
@@ -270,10 +271,7 @@ static SFORMAT RainbowStateRegs[] =
 				{&C_IRQLatch, 4, "CPUL"},
 				{&C_IRQCount, 4, "CPUC"},
 
-				{&esp_enable, 1, "ESPE"},
-				{&esp_irq_enable, 1, "ESPI"},
-				{&rx_address, 1, "ESRX"},
-				{&tx_address, 1, "ESTX"},
+				{&ESP_IRQ_pending, 1, "ESPP"},
 
 				{0}};
 
@@ -291,6 +289,39 @@ static SFORMAT SStateRegs[] =
 				{vpsg1, 8, "PSG1"}, // SQ 1+2
 				{vpsg2, 4, "PSG2"}, // SAW
 				{0}};
+
+static BrokeStudioFirmware *esp = NULL;
+static bool esp_enable;
+static bool esp_irq_enable;
+static bool has_esp_message_received;
+static bool esp_message_sent;
+
+static void esp_check_new_message()
+{
+	// get new message if needed
+	if (esp_enable && esp->getDataReadyIO() && has_esp_message_received == false)
+	{
+		uint8 message_length = esp->tx();
+		FPGA_RAM[0x1800 + (rx_address << 8)] = message_length;
+		for (uint8 i = 0; i < message_length; i++)
+		{
+			FPGA_RAM[0x1800 + (rx_address << 8) + 1 + i] = esp->tx();
+		}
+		rx_index = 0;
+		has_esp_message_received = true;
+	}
+}
+
+static bool esp_message_received()
+{
+	esp_check_new_message();
+	return has_esp_message_received;
+}
+
+static void clear_esp_message_received()
+{
+	has_esp_message_received = false;
+}
 
 extern int linestartts;
 
@@ -313,7 +344,8 @@ static inline int RainbowGetDot()
 static uint8 GetIRQStatus()
 {
 	return (S_IRQ_enable && S_IRQ_pending ? 0x80 : 0) |
-				 (C_IRQ_enable && C_IRQ_pending ? 0x40 : 0);
+				 (C_IRQ_enable && C_IRQ_pending ? 0x40 : 0) |
+				 (ESP_IRQ_pending ? 0x01 : 0);
 }
 
 static void UpdateIRQLine()
@@ -425,6 +457,9 @@ static void RainbowIRQ(int a)
 			C_IRQCount = C_IRQLatch ? C_IRQLatch - (elapsed % C_IRQLatch) : 0;
 		}
 	}
+
+	if (esp_irq_enable)
+		ESP_IRQ_pending = esp_message_received();
 
 	UpdateIRQLine();
 }
@@ -750,15 +785,22 @@ static DECLFR(RNBW_0x4100Rd)
 	case 0x4161:
 		return GetIRQStatus();
 
+		// ESP - WiFi
 	case 0x4190:
-		return (esp_enable ? 0x01 : 0) | (esp_irq_enable ? 0x02 : 0);
+	{
+		uint8 esp_enable_flag = esp_enable ? 0x01 : 0x00;
+		uint8 irq_enable_flag = esp_irq_enable ? 0x02 : 0x00;
+		UDBG("RAINBOW read flags %04x => %02xs\n", A, esp_enable_flag | irq_enable_flag);
+		return esp_enable_flag | irq_enable_flag;
+	}
 	case 0x4191:
+	{
+		uint8 esp_message_received_flag = esp_message_received() ? 0x80 : 0;
+		uint8 esp_rts_flag = esp->getDataReadyIO() ? 0x40 : 0x00;
+		return esp_message_received_flag | esp_rts_flag;
+	}
 	case 0x4192:
-		return 0; // No ESP to receive or send data.
-	case 0x4193:
-	case 0x4194:
-		return X.DB; // Write-only page selectors.
-
+		return esp_message_sent ? 0x80 : 0;
 	default:
 		return CartBR(A);
 	}
@@ -948,12 +990,10 @@ static DECLFW(RNBW_0x4100Wr)
 		break;
 	case 0x4151:
 		S_IRQ_enable = true;
-		UpdateIRQLine();
 		break;
 	case 0x4152:
 		S_IRQ_pending = false;
 		S_IRQ_enable = false;
-		UpdateIRQLine();
 		break;
 	case 0x4153:
 		if (V == 0)
@@ -971,22 +1011,23 @@ static DECLFW(RNBW_0x4100Wr)
 	case 0x4158:
 		C_IRQLatch &= 0x00FF;
 		C_IRQLatch |= V << 8;
+		C_IRQCount = C_IRQLatch;
 		break;
 	case 0x4159:
 		C_IRQLatch &= 0xFF00;
 		C_IRQLatch |= V;
+		C_IRQCount = C_IRQLatch;
 		break;
 	case 0x415A:
-		C_IRQ_pending = false;
 		C_IRQ_enable = V & 0x01;
 		C_IRQ_reset = (V & 0x02) >> 1;
 		C_IRQ_IPCM_ack = (V & 0x04) >> 2;
 		if (C_IRQ_enable)
 			C_IRQCount = C_IRQLatch;
-		UpdateIRQLine();
 		break;
 	case 0x415B:
-		AcknowledgeCPUIRQ();
+		C_IRQ_pending = false;
+		IRQEnd();
 		break;
 	// FPGA RAM auto R/W
 	case 0x415C:
@@ -1041,13 +1082,32 @@ static DECLFW(RNBW_0x4100Wr)
 	case 0x4175:
 		RNBWHackSplitYScroll = std::min<uint8>(V, 239);
 		break;
+	// ESP - WiFi
 	case 0x4190:
 		esp_enable = V & 0x01;
 		esp_irq_enable = V & 0x02;
 		break;
 	case 0x4191:
+		if (esp_enable)
+			clear_esp_message_received();
+		else
+			FCEU_printf("RAINBOW warning: $4190.0 is not set\n");
+		break;
 	case 0x4192:
-		break; // No pending transfer to acknowledge.
+		if (esp_enable)
+		{
+			esp_message_sent = false;
+			uint8 message_length = FPGA_RAM[0x1800 + (tx_address << 8)];
+			esp->rx(message_length);
+			for (uint8 i = 0; i < message_length; i++)
+			{
+				esp->rx(FPGA_RAM[0x1800 + (tx_address << 8) + 1 + i]);
+			}
+			esp_message_sent = true;
+		}
+		else
+			FCEU_printf("RAINBOW warning: $4190.0 is not set\n");
+		break;
 	case 0x4193:
 		rx_address = V & 0x07;
 		break;
@@ -1859,9 +1919,14 @@ static void RainbowReset(void)
 	audio_output = 0;
 	audio_volume = 0x0F;
 
+	// ESP / WiFi
 	esp_enable = false;
-	esp_irq_enable = false;
-
+	// clear_esp_message_received();
+	esp_message_sent = true;
+	// rx_address = 0;
+	// tx_address = 0;
+	// rx_index = 0;
+	ESP_IRQ_pending = 0;
 	UpdateIRQLine();
 	Sync();
 }
@@ -1927,6 +1992,16 @@ static void RainbowPower(void)
 	{
 		FPGA_RAM[i] = bootrom_chr[i];
 	}
+
+	// ESP firmware
+	esp = new BrokeStudioFirmware;
+	// esp_enable = false;
+	// esp_irq_enable = false;
+	clear_esp_message_received();
+	// esp_message_sent = true;
+	// rx_address = 0;
+	// tx_address = 0;
+	// rx_index = 0;
 }
 
 static void RainbowClose(void)
@@ -1960,6 +2035,13 @@ static void RainbowClose(void)
 	{
 		FCEU_gfree(CHR_FLASHROM);
 		CHR_FLASHROM = NULL;
+	}
+
+	if (esp)
+	{
+		esp_enable = false;
+		delete esp;
+		esp = NULL;
 	}
 
 	RNBWHack = 0;
@@ -2278,7 +2360,6 @@ void RAINBOW_Init(CartInfo *info)
 	info->Close = RainbowClose;
 
 	RNBWbattery = info->battery;
-	rx_address = tx_address = 0;
 
 	// Approximate an unmapped PPU read with the low byte of its address.
 	for (uint32 offset = 0; offset < sizeof(openBusNT); ++offset)
