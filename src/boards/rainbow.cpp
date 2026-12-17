@@ -102,16 +102,11 @@ static int WRAMSIZE = 0; // max 512 KiB
 static uint8 *FPGA_RAM = NULL;
 const uint32 FPGA_RAMSIZE = 8 * 1024;
 
-static uint8 *DUMMY_CHRRAM = NULL;
-const uint32 DUMMY_CHRRAMSIZE = 4 * 1024;
-
 static uint8 *DUMMY_CHRROM = NULL;
 const uint32 DUMMY_CHRROMSIZE = 8192 * 1024; // max 8192 MiB
 
 static uint8 *CHRRAM = NULL;
 static int CHRRAMSIZE = 0; // max 512 KiB
-
-extern uint8 *ExtraNTARAM;
 
 // ???
 static uint8 RNBWbattery = 0;
@@ -549,8 +544,11 @@ static void Sync(void)
 			vnapage[i] = NTARAM + 0x400 * (cur_RNBWHackNT & 0x01);
 			break;
 		case NT_CHR_RAM:
-			vnapage[i] = CHRRAM + 0x400 * (cur_RNBWHackNT & 0x1F);
+		{
+			uint8 bank_mask = (CHRRAMSIZE - 1) >> 10;
+			vnapage[i] = CHRRAM + 0x400 * (cur_RNBWHackNT & bank_mask);
 			break;
+		}
 		case NT_FPGA_RAM:
 			vnapage[i] = FPGA_RAM + 0x400 * (cur_RNBWHackNT & 0x03);
 			break;
@@ -1836,7 +1834,7 @@ static void RainbowPower(void)
 	flash_id[CHIP_TYPE_CHR] = false;
 	SetWriteHandler(0x6000, 0xFFFF, RNBW_0x6000Wr);
 
-	// fill WRAM/FPGA_RAM/CHRRAM/DUMMY_CHRRAM/DUMMY_CHRROM with random values
+	// fill WRAM/FPGA_RAM/CHRRAM/DUMMY_CHRROM with random values
 	if (WRAM && !RNBWbattery)
 		FCEU_MemoryRand(WRAM, WRAMSIZE, false);
 
@@ -1845,9 +1843,6 @@ static void RainbowPower(void)
 
 	if (CHRRAM && !RNBWbattery)
 		FCEU_MemoryRand(CHRRAM, CHRRAMSIZE, false);
-
-	if (DUMMY_CHRRAM)
-		FCEU_MemoryRand(DUMMY_CHRRAM, DUMMY_CHRRAMSIZE, false);
 
 	if (DUMMY_CHRROM)
 		FCEU_MemoryRand(DUMMY_CHRROM, DUMMY_CHRROMSIZE, false);
@@ -1875,13 +1870,10 @@ static void RainbowClose(void)
 	}
 
 	if (CHRRAM)
-		ExtraNTARAM = NULL;
-
-	if (DUMMY_CHRRAM)
 	{
-		FCEU_gfree(DUMMY_CHRRAM);
-		DUMMY_CHRRAM = NULL;
-		ExtraNTARAM = NULL;
+		FCEU_gfree(CHRRAM);
+		CHRRAM = NULL;
+		CHRRAMSIZE = 0;
 	}
 
 	if (PRG_FLASHROM)
@@ -2266,43 +2258,13 @@ void RAINBOW_Init(CartInfo *info)
 	SetupCartPRGMapping(PRG_ROM_CHIP, PRG_FLASHROM, PRG_FLASHROMSIZE, 0);
 
 	// CHR-RAM
-	if (info->vram_size != 0)
+	if (info->vram_size > 0 || info->battery_vram_size > 0)
 	{
-		if (info->vram_size > 0x80000)
-		{
-			CHRRAMSIZE = 0x80000; // maximum is 512KiB
-		}
-		else if (info->vram_size < 0x8000)
-		{
-			CHRRAMSIZE = 0x8000; // minimum is 32Kib
-		}
-		else
-		{
-			CHRRAMSIZE = info->vram_size & 0xF8000; // we need this to match the hardware as close as possible
-		}
+		CHRRAMSIZE = (info->vram_size > 0 ? info->vram_size : 0) + (info->battery_vram_size > 0 ? info->battery_vram_size : 0);
 
-		if (CHRRAMSIZE != 0)
-		{
-			CHRRAMSIZE = info->vram_size;
-			CHRRAM = (uint8 *)FCEU_gmalloc(CHRRAMSIZE);
-			SetupCartCHRMapping(PRG_ROM_CHIP, CHRRAM, CHRRAMSIZE, 1);
-			AddExState(CHRRAM, CHRRAMSIZE, 0, "CRAM");
-			ExtraNTARAM = CHRRAM + 30 * 1024;
-			AddExState(ExtraNTARAM, 2048, 0, "EXNR");
-			info->vram_size = CHRRAMSIZE;
-		}
-		else
-		{
-			info->vram_size = 0;
-		}
-	}
-	else
-	{
-		// create dummy CHR-RAM to avoid crash when trying to use CHR-RAM for nametables
-		// when no CHR-RAM is specified in the ROM header
-		DUMMY_CHRRAM = (uint8 *)FCEU_gmalloc(DUMMY_CHRRAMSIZE);
-		ExtraNTARAM = DUMMY_CHRRAM;
-		AddExState(ExtraNTARAM, DUMMY_CHRRAMSIZE, 0, "EXNR");
+		CHRRAM = (uint8 *)FCEU_gmalloc(CHRRAMSIZE);
+		SetupCartCHRMapping(PRG_ROM_CHIP, CHRRAM, CHRRAMSIZE, 1);
+		AddExState(CHRRAM, CHRRAMSIZE, 0, "CRAM");
 	}
 
 	// CHR FLASHROM
