@@ -134,7 +134,6 @@ static uint8 oamCodeLocked;
 // Audio
 static uint8 audio_output;
 static uint8 audio_volume;
-static uint8 rx_address, tx_address, rx_index;
 
 // Scanline IRQ
 static bool S_IRQ_enable, S_IRQ_pending, S_IRQ_in_frame, S_IRQ_HBlank;
@@ -163,6 +162,7 @@ static uint8 fpga_ram_auto_rw_increment;
 
 // ESP message IRQ
 static uint8 ESP_IRQ_pending;
+static uint8 rx_address, tx_address, rx_index;
 
 // Flash memory
 static uint8 flash_mode[2];
@@ -271,6 +271,7 @@ static SFORMAT RainbowStateRegs[] =
 				{&C_IRQLatch, 4, "CPUL"},
 				{&C_IRQCount, 4, "CPUC"},
 
+				// ESP
 				{&ESP_IRQ_pending, 1, "ESPP"},
 
 				{0}};
