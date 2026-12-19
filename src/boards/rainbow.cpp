@@ -58,6 +58,7 @@
 #define CHR_CHIP_ROM 0b00			 // CHR-ROM
 #define CHR_CHIP_RAM 0b01			 // CHR-RAM
 #define CHR_CHIP_FPGA_RAM 0b10 // FPGA-RAM
+#define CHR_CHIP_CIRAM 0b11		 // CIRAM
 
 #define CHR_MODE_0 0b000 // 8K mode
 #define CHR_MODE_1 0b001 // 4K mode
@@ -76,6 +77,10 @@
 #define PRG_RAM_CHIP 0x10
 #define PRG_ROM_CHIP 0x11
 #define FPGA_RAM_CHIP 0x12
+#define CIRAM_CHIP 0x13
+
+#define CHR_RAM_CHIP 0x10
+#define CHR_ROM_CHIP 0x11
 
 #define SpriteON (PPU[1] & 0x10) // Show Sprite
 #define ScreenON (PPU[1] & 0x08) // Show screen
@@ -156,10 +161,7 @@ static uint8 flash_sequence[2];
 static uint8 flash_id[2];
 
 static uint8 *PRG_FLASHROM = NULL;
-const uint32 PRG_FLASHROMSIZE = 8192 * 1024; // max 8MiB
-
 static uint8 *CHR_FLASHROM = NULL;
-const uint32 CHR_FLASHROMSIZE = 8192 * 1024; // max 8MiB
 
 const bool S29AL008_TOP = false;
 const bool S29AL016_TOP = true;
@@ -482,7 +484,7 @@ static void Sync(void)
 	{
 	case CHR_CHIP_ROM:
 		RNBWHackVROMPtr = CHR_FLASHROM;
-		RNBWHackVROMMask = CHR_FLASHROMSIZE - 1;
+		RNBWHackVROMMask = CHRSIZE - 1;
 		break;
 	case CHR_CHIP_RAM:
 		RNBWHackVROMPtr = CHRRAM;
@@ -492,9 +494,18 @@ static void Sync(void)
 		RNBWHackVROMPtr = FPGA_RAM;
 		RNBWHackVROMMask = FPGA_RAMSIZE - 1;
 		break;
+	case CHR_CHIP_CIRAM:
+		RNBWHackVROMPtr = NTARAM;
+		RNBWHackVROMMask = sizeof(NTARAM) - 1;
+		break;
 	}
 
-	if (chr_chip == CHR_CHIP_FPGA_RAM)
+	if (chr_chip == CHR_CHIP_CIRAM)
+	{
+		for (uint32 addr = 0; addr < 0x2000; addr += 0x800)
+			setchr2r(CIRAM_CHIP, addr, 0);
+	}
+	else if (chr_chip == CHR_CHIP_FPGA_RAM)
 	{
 		setchr4r(FPGA_RAM_CHIP, 0x0000, 0);
 		setchr4r(FPGA_RAM_CHIP, 0x1000, 0);
@@ -1234,6 +1245,8 @@ void RainbowFlash(uint8 chip, uint32 flash_addr, uint8 V)
 {
 
 	uint32 command_addr = flash_addr & 0x0FFF;
+	uint8 *FLASHROM;
+	uint32 FLASHROMSIZE;
 
 	enum
 	{
@@ -1243,6 +1256,22 @@ void RainbowFlash(uint8 chip, uint32 flash_addr, uint8 V)
 		flash_mode_BYTE_WRITE,
 		flash_mode_ERASE,
 	};
+
+	if (chip == CHIP_TYPE_PRG)
+	{
+		FLASHROM = PRG_FLASHROM;
+		FLASHROMSIZE = PRGSIZE;
+	}
+	else if (chip == CHIP_TYPE_CHR)
+	{
+		FLASHROM = CHR_FLASHROM;
+		FLASHROMSIZE = CHRSIZE;
+	}
+	else
+		return;
+
+	if (!FLASHROM)
+		return;
 
 	switch (flash_mode[chip])
 	{
@@ -1321,16 +1350,8 @@ void RainbowFlash(uint8 chip, uint32 flash_addr, uint8 V)
 		else if (flash_sequence[chip] == 1)
 		{
 			flash_sequence[chip] = 0;
-			if (chip == CHIP_TYPE_PRG)
-			{
-				if (PRG_FLASHROM[flash_addr] == 0xFF)
-					PRG_FLASHROM[flash_addr] &= V;
-			}
-			else if (chip == CHIP_TYPE_CHR)
-			{
-				if (CHR_FLASHROM[flash_addr] == 0xFF)
-					CHR_FLASHROM[flash_addr] &= V;
-			}
+			if (FLASHROM[flash_addr] == 0xFF)
+				FLASHROM[flash_addr] &= V;
 		}
 		else if (flash_sequence[chip] == 2)
 		{
@@ -1342,16 +1363,8 @@ void RainbowFlash(uint8 chip, uint32 flash_addr, uint8 V)
 		}
 		break;
 	case flash_mode_BYTE_WRITE:
-		if (chip == CHIP_TYPE_PRG)
-		{
-			if (PRG_FLASHROM[flash_addr] == 0xFF)
-				PRG_FLASHROM[flash_addr] &= V;
-		}
-		else if (chip == CHIP_TYPE_CHR)
-		{
-			if (CHR_FLASHROM[flash_addr] == 0xFF)
-				CHR_FLASHROM[flash_addr] &= V;
-		}
+		if (FLASHROM[flash_addr] == 0xFF)
+			FLASHROM[flash_addr] &= V;
 		flash_mode[chip] = flash_mode_READY;
 		break;
 	case flash_mode_ERASE:
@@ -1373,10 +1386,7 @@ void RainbowFlash(uint8 chip, uint32 flash_addr, uint8 V)
 		{
 			if (command_addr == 0x0AAA && V == 0x10) // erase chip
 			{
-				if (chip == CHIP_TYPE_PRG)
-					memset(PRG_FLASHROM, 0xFF, PRG_FLASHROMSIZE);
-				else if (chip == CHIP_TYPE_CHR)
-					memset(CHR_FLASHROM, 0xFF, CHR_FLASHROMSIZE);
+				memset(FLASHROM, 0xFF, FLASHROMSIZE);
 			}
 			else if (V == 0x30) // erase sectors
 			{
@@ -1669,10 +1679,7 @@ void RainbowFlash(uint8 chip, uint32 flash_addr, uint8 V)
 					break;
 				}
 
-				if (chip == CHIP_TYPE_PRG)
-					memset(PRG_FLASHROM + sector_offset, 0xFF, 1024 * sector_size);
-				else if (chip == CHIP_TYPE_CHR)
-					memset(CHR_FLASHROM + sector_offset, 0xFF, 1024 * sector_size);
+				memset(FLASHROM + sector_offset, 0xFF, 1024 * sector_size);
 			}
 			flash_mode[chip] = flash_mode_READY;
 		}
@@ -1695,7 +1702,7 @@ static DECLFW(RNBW_0x6000Wr)
 	}
 
 	// Wrap at the same flash capacity used by SetupCartPRGMapping.
-	const uint32 flash_addr = (mapping.bank * mapping.size + (A - mapping.base)) & (PRG_FLASHROMSIZE - 1);
+	const uint32 flash_addr = (mapping.bank * mapping.size + (A - mapping.base)) % PRGSIZE;
 	RainbowFlash(CHIP_TYPE_PRG, flash_addr, V);
 }
 
@@ -1738,7 +1745,8 @@ static void RainbowPPUWrite(uint32 A, uint8 V)
 				flash_addr |= (chr[A >> 9] & 0xFFFF) << 9;
 				break;
 			}
-			RainbowFlash(CHIP_TYPE_CHR, flash_addr, V);
+			if (chr_chip == CHR_CHIP_ROM)
+				RainbowFlash(CHIP_TYPE_CHR, flash_addr, V);
 		}
 	}
 	FFCEUX_PPUWrite_Default(A, V);
@@ -2245,24 +2253,21 @@ void RAINBOW_Init(CartInfo *info)
 		info->addSaveGameBuf(FPGA_RAM, FPGA_RAMSIZE);
 	}
 
-	// PRG FLASH ROM
-	PRG_FLASHROM = (uint8 *)FCEU_gmalloc(PRG_FLASHROMSIZE);
-	AddExState(PRG_FLASHROM, PRG_FLASHROMSIZE, 0, "PFROM");
+	// PRG
+	PRGSIZE = ROM_size * 16u * 1024u;
+
+	// FLASH ROM
+	PRG_FLASHROM = (uint8 *)FCEU_gmalloc(PRGSIZE);
+	AddExState(PRG_FLASHROM, PRGSIZE, 0, "PFROM");
 	if (info->battery)
 	{
-		info->addSaveGameBuf(PRG_FLASHROM, PRG_FLASHROMSIZE);
+		info->addSaveGameBuf(PRG_FLASHROM, PRGSIZE);
 	}
 
 	// copy PRG ROM into PRG_FLASHROM, use it instead of PRG ROM
-	PRGSIZE = ROM_size * 16 * 1024;
-	for (uint32 w = 0, r = 0; w < PRG_FLASHROMSIZE; ++w)
-	{
-		PRG_FLASHROM[w] = ROM[r];
-		++r;
-		if (r >= PRGSIZE)
-			r = 0;
-	}
-	SetupCartPRGMapping(PRG_ROM_CHIP, PRG_FLASHROM, PRG_FLASHROMSIZE, 0);
+	PRG_FLASHROM = (uint8 *)FCEU_gmalloc(PRGSIZE);
+	memcpy(PRG_FLASHROM, ROM, PRGSIZE);
+	SetupCartPRGMapping(PRG_ROM_CHIP, PRG_FLASHROM, PRGSIZE, 0);
 
 	// CHR-RAM
 	if (info->vram_size > 0 || info->battery_vram_size > 0)
@@ -2270,38 +2275,37 @@ void RAINBOW_Init(CartInfo *info)
 		CHRRAMSIZE = (info->vram_size > 0 ? info->vram_size : 0) + (info->battery_vram_size > 0 ? info->battery_vram_size : 0);
 
 		CHRRAM = (uint8 *)FCEU_gmalloc(CHRRAMSIZE);
-		SetupCartCHRMapping(PRG_ROM_CHIP, CHRRAM, CHRRAMSIZE, 1);
+		SetupCartCHRMapping(CHR_ROM_CHIP, CHRRAM, CHRRAMSIZE, 1);
 		AddExState(CHRRAM, CHRRAMSIZE, 0, "CRAM");
 	}
 
-	// CHR FLASHROM
+	// CHR
 	if (VROM_size != 0)
 	{
-		CHR_FLASHROM = (uint8 *)FCEU_gmalloc(CHR_FLASHROMSIZE);
-		AddExState(CHR_FLASHROM, CHR_FLASHROMSIZE, 0, "CFROM");
+		CHRSIZE = VROM_size * 8 * 1024;
+
+		// FLASHROM
+		CHR_FLASHROM = (uint8 *)FCEU_gmalloc(CHRSIZE);
+		AddExState(CHR_FLASHROM, CHRSIZE, 0, "CFROM");
 		if (info->battery)
 		{
-			info->addSaveGameBuf(CHR_FLASHROM, CHR_FLASHROMSIZE);
+			info->addSaveGameBuf(CHR_FLASHROM, CHRSIZE);
 		}
 
 		// copy CHR ROM into CHR_FLASHROM, use it instead of CHR ROM
-		CHRSIZE = VROM_size * 8 * 1024;
-		for (uint32 w = 0, r = 0; w < CHR_FLASHROMSIZE; ++w)
-		{
-			CHR_FLASHROM[w] = VROM[r];
-			++r;
-			if (r >= CHRSIZE)
-				r = 0;
-		}
-		SetupCartCHRMapping(PRG_RAM_CHIP, CHR_FLASHROM, CHR_FLASHROMSIZE, 0);
+		memcpy(CHR_FLASHROM, VROM, CHRSIZE);
+		SetupCartCHRMapping(CHR_RAM_CHIP, CHR_FLASHROM, CHRSIZE, 0);
 	}
 	else
 	{
 		// create dummy CHR-ROM to avoid crash when trying to use CHR-ROM for pattern tables
 		// when no CHR-ROM is specified in the ROM header
 		DUMMY_CHRROM = (uint8 *)FCEU_gmalloc(DUMMY_CHRROMSIZE);
-		SetupCartCHRMapping(PRG_RAM_CHIP, DUMMY_CHRROM, DUMMY_CHRROMSIZE, 0);
+		SetupCartCHRMapping(CHR_RAM_CHIP, DUMMY_CHRROM, DUMMY_CHRROMSIZE, 0);
 	}
+
+	// CIRAM as CHR
+	SetupCartCHRMapping(CIRAM_CHIP, NTARAM, sizeof(NTARAM), 1);
 
 	FFCEUX_PPURead = RainbowPPURead;
 	FFCEUX_PPUWrite = RainbowPPUWrite;
