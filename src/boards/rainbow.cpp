@@ -975,16 +975,22 @@ uint8 FASTCALL RainbowPPURead(uint32 A)
 
 	if (A < 0x2000) // pattern table / CHR data
 	{
+		uint32 address = A;
+		if (chr_chip == CHR_CHIP_CIRAM)
+		{
+			address &= 0x7FF;
+		}
+
 		if (ppuphase == PPUPHASE_OBJ && SpriteON) // sprite fetch
 		{
 			if (chr_spr_ext_mode)
 				if (Sprite16)
-					return RNBWHackVROMPtr[((SPR_bank[RNBWHackCurSprite] << 13) & RNBWHackVROMMask) + (A)]; // TODO: test + fix
+					return RNBWHackVROMPtr[((SPR_bank[RNBWHackCurSprite] << 13) & RNBWHackVROMMask) + (address)]; // TODO: test + fix
 				else
-					return RNBWHackVROMPtr[((SPR_bank[RNBWHackCurSprite] << 12) & RNBWHackVROMMask) + (A)];
+					return RNBWHackVROMPtr[((SPR_bank[RNBWHackCurSprite] << 12) & RNBWHackVROMMask) + (address)];
 			else
 			{
-				return VPage[A >> 9][A]; // TODO: FIXME?
+				return VPage[address >> 9][address]; // TODO: FIXME?
 			}
 		}
 
@@ -993,7 +999,7 @@ uint8 FASTCALL RainbowPPURead(uint32 A)
 
 			if (split)
 			{
-				return RNBWHackVROMPtr[A & 0xFFF];
+				return RNBWHackVROMPtr[address & 0xFFF];
 			}
 
 			uint8 *tmp = FCEUPPU_GetCHR(A, NTRefreshAddr);
