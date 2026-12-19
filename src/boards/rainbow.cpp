@@ -1751,6 +1751,7 @@ static void RainbowReset(void)
 
 	// PRG - 32K banks mapped to first PRG-ROM bank
 	prg_rom_mode = PRG_ROM_MODE_0;
+	prg_ram_mode = PRG_RAM_MODE_0;
 	prg[3] = 0;
 
 	// CHR - 8K banks mapped to first bank of CHR-ROM
