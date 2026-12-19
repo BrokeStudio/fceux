@@ -79,8 +79,8 @@
 #define FPGA_RAM_CHIP 0x12
 #define CIRAM_CHIP 0x13
 
-#define CHR_RAM_CHIP 0x10
-#define CHR_ROM_CHIP 0x11
+#define CHR_ROM_CHIP 0x10
+#define CHR_RAM_CHIP 0x11
 
 #define SpriteON (PPU[1] & 0x10) // Show Sprite
 #define ScreenON (PPU[1] & 0x08) // Show screen
@@ -107,11 +107,9 @@ static int WRAMSIZE = 0; // max 512 KiB
 static uint8 *FPGA_RAM = NULL;
 const uint32 FPGA_RAMSIZE = 8 * 1024;
 
-static uint8 *DUMMY_CHRROM = NULL;
-const uint32 DUMMY_CHRROMSIZE = 8192 * 1024; // max 8192 MiB
-
 static uint8 *CHRRAM = NULL;
 static int CHRRAMSIZE = 0; // max 512 KiB
+static uint8 openBusCHR[0x2000];
 static uint8 openBusNT[0x400];
 
 // ???
@@ -483,8 +481,10 @@ static void Sync(void)
 	switch (chr_chip)
 	{
 	case CHR_CHIP_ROM:
-		RNBWHackVROMPtr = CHR_FLASHROM;
-		RNBWHackVROMMask = CHRSIZE - 1;
+		RNBWHackVROMPtr = CHR_FLASHROM ? CHR_FLASHROM : openBusCHR;
+		// With no ROM, keep only the address bits that determine the open-bus value.
+		// This also zeros the bank offset that extended sprites add to the PPU address.
+		RNBWHackVROMMask = CHR_FLASHROM ? CHRSIZE - 1 : 0xFF;
 		break;
 	case CHR_CHIP_RAM:
 		RNBWHackVROMPtr = CHRRAM;
@@ -1845,7 +1845,7 @@ static void RainbowPower(void)
 	flash_id[CHIP_TYPE_CHR] = false;
 	SetWriteHandler(0x6000, 0xFFFF, RNBW_0x6000Wr);
 
-	// fill WRAM/FPGA_RAM/CHRRAM/DUMMY_CHRROM with random values
+	// fill WRAM/FPGA_RAM/CHRRAM with random values
 	if (WRAM && !RNBWbattery)
 		FCEU_MemoryRand(WRAM, WRAMSIZE, false);
 
@@ -1854,9 +1854,6 @@ static void RainbowPower(void)
 
 	if (CHRRAM && !RNBWbattery)
 		FCEU_MemoryRand(CHRRAM, CHRRAMSIZE, false);
-
-	if (DUMMY_CHRROM)
-		FCEU_MemoryRand(DUMMY_CHRROM, DUMMY_CHRROMSIZE, false);
 
 	// init FPGA RAM with bootrom CHR data
 	for (size_t i = 0; i < 0x1000; i++)
@@ -2275,7 +2272,7 @@ void RAINBOW_Init(CartInfo *info)
 		CHRRAMSIZE = (info->vram_size > 0 ? info->vram_size : 0) + (info->battery_vram_size > 0 ? info->battery_vram_size : 0);
 
 		CHRRAM = (uint8 *)FCEU_gmalloc(CHRRAMSIZE);
-		SetupCartCHRMapping(CHR_ROM_CHIP, CHRRAM, CHRRAMSIZE, 1);
+		SetupCartCHRMapping(CHR_RAM_CHIP, CHRRAM, CHRRAMSIZE, 1);
 		AddExState(CHRRAM, CHRRAMSIZE, 0, "CRAM");
 	}
 
@@ -2294,14 +2291,14 @@ void RAINBOW_Init(CartInfo *info)
 
 		// copy CHR ROM into CHR_FLASHROM, use it instead of CHR ROM
 		memcpy(CHR_FLASHROM, VROM, CHRSIZE);
-		SetupCartCHRMapping(CHR_RAM_CHIP, CHR_FLASHROM, CHRSIZE, 0);
+		SetupCartCHRMapping(CHR_ROM_CHIP, CHR_FLASHROM, CHRSIZE, 0);
 	}
 	else
 	{
-		// create dummy CHR-ROM to avoid crash when trying to use CHR-ROM for pattern tables
-		// when no CHR-ROM is specified in the ROM header
-		DUMMY_CHRROM = (uint8 *)FCEU_gmalloc(DUMMY_CHRROMSIZE);
-		SetupCartCHRMapping(CHR_RAM_CHIP, DUMMY_CHRROM, DUMMY_CHRROMSIZE, 0);
+		// Keep the full pattern-table window readable when the CHR-ROM is absent.
+		for (uint32 offset = 0; offset < sizeof(openBusCHR); ++offset)
+			openBusCHR[offset] = static_cast<uint8>(offset);
+		SetupCartCHRMapping(CHR_ROM_CHIP, openBusCHR, sizeof(openBusCHR), 0);
 	}
 
 	// CIRAM as CHR
