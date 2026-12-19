@@ -107,6 +107,7 @@ const uint32 DUMMY_CHRROMSIZE = 8192 * 1024; // max 8192 MiB
 
 static uint8 *CHRRAM = NULL;
 static int CHRRAMSIZE = 0; // max 512 KiB
+static uint8 openBusNT[0x400];
 
 // ???
 static uint8 RNBWbattery = 0;
@@ -533,27 +534,28 @@ static void Sync(void)
 
 	for (int i = 0; i < 4; i++)
 	{
-		uint8 cur_RNBWHackNT = RNBWHackNTbank[i];
-		uint8 cur_NT_chip = RNBWHackNTcontrol[i] >> 6;
-		// uint8 cur_NT_1K_dest = (RNBWHackNTcontrol[i] & 0x0C) >> 2;
-		// uint8 cur_NT_ext_mode = RNBWHackNTcontrol[i] & 0x03;
+		const uint8 bank = RNBWHackNTbank[i];
+		const uint8 chip = RNBWHackNTcontrol[i] >> 6;
 
-		switch (cur_NT_chip)
+		switch (chip)
 		{
 		case NT_CIRAM:
-			vnapage[i] = NTARAM + 0x400 * (cur_RNBWHackNT & 0x01);
+			setntamem(NTARAM + 0x400 * (bank & 0x01), 1, i);
 			break;
 		case NT_CHR_RAM:
 		{
-			uint8 bank_mask = (CHRRAMSIZE - 1) >> 10;
-			vnapage[i] = CHRRAM + 0x400 * (cur_RNBWHackNT & bank_mask);
+			const int bank_count = CHRRAMSIZE / 0x400;
+			if (CHRRAM && bank_count > 0)
+				setntamem(CHRRAM + 0x400 * (bank % bank_count), 1, i);
+			else
+				setntamem(openBusNT, 0, i);
 			break;
 		}
 		case NT_FPGA_RAM:
-			vnapage[i] = FPGA_RAM + 0x400 * (cur_RNBWHackNT & 0x03);
+			setntamem(FPGA_RAM + 0x400 * (bank & 0x03), 1, i);
 			break;
 		case NT_CHR_ROM:
-			vnapage[i] = CHR_FLASHROM + 0x400 * cur_RNBWHackNT;
+			setntamem(CHR_FLASHROM ? CHR_FLASHROM + 0x400 * bank : openBusNT, 0, i);
 			break;
 		}
 	}
@@ -2193,6 +2195,10 @@ void RAINBOW_Init(CartInfo *info)
 	info->Close = RainbowClose;
 
 	RNBWbattery = info->battery;
+
+	// Approximate an unmapped PPU read with the low byte of its address.
+	for (uint32 offset = 0; offset < sizeof(openBusNT); ++offset)
+		openBusNT[offset] = static_cast<uint8>(offset);
 
 	// WRAM
 	if (info->wram_size != 0)
