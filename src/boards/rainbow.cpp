@@ -300,12 +300,25 @@ static inline int RainbowGetDot()
 	return dot - 16;
 }
 
-static void IRQEnd()
+static uint8 GetIRQStatus()
 {
-	if (!C_IRQ_pending & !S_IRQ_pending)
-	{
+	return (S_IRQ_enable && S_IRQ_pending ? 0x80 : 0) |
+				 (C_IRQ_enable && C_IRQ_pending ? 0x40 : 0);
+}
+
+static void UpdateIRQLine()
+{
+	if (GetIRQStatus())
+		X6502_IRQBegin(FCEU_IQEXT);
+	else
 		X6502_IRQEnd(FCEU_IQEXT);
-	}
+}
+
+static void AcknowledgeCPUIRQ()
+{
+	C_IRQ_pending = false;
+	C_IRQ_enable = C_IRQ_reset;
+	UpdateIRQLine();
 }
 
 static void ResetScanlineTracking()
@@ -334,7 +347,6 @@ static void RainbowIRQ(int a)
 	if (!PPUON || sl < 0 || sl >= 241)
 	{
 		ResetScanlineTracking();
-		IRQEnd();
 	}
 	else
 	{
@@ -342,7 +354,6 @@ static void RainbowIRQ(int a)
 		{
 			ResetScanlineTracking();
 			S_IRQ_in_frame = true;
-			IRQEnd();
 		}
 		else if (sl != S_IRQ_last_ppu_scanline)
 			++S_IRQ_scanline;
@@ -350,7 +361,7 @@ static void RainbowIRQ(int a)
 
 		// this is kind of hacky but result is pretty close to hardware
 		if (S_IRQ_latch < 242 && S_IRQ_scanline == S_IRQ_latch &&
-			!S_IRQ_ready && !S_IRQ_pending &&
+				!S_IRQ_ready && !S_IRQ_pending &&
 				S_IRQ_scanline != S_IRQ_last_SL_triggered)
 		{
 			S_IRQ_ready = 1;
@@ -383,7 +394,6 @@ static void RainbowIRQ(int a)
 
 		if (S_IRQ_enable & !S_IRQ_pending & (S_IRQ_ready == 2))
 		{
-			X6502_IRQBegin(FCEU_IQEXT);
 			S_IRQ_pending = true;
 			S_IRQ_ready = 0;
 			S_IRQ_jitter_counter = 0;
@@ -392,20 +402,21 @@ static void RainbowIRQ(int a)
 
 	S_IRQ_HBlank = S_IRQ_in_frame && dot >= 256;
 
-	// Cycle Counter IRQ
-	if (C_IRQ_enable)
+	// A zero counter stays stopped. Only acknowledgement copies A to E.
+	if (C_IRQ_enable && C_IRQCount > 0)
 	{
-		C_IRQCount -= a;
-		if (C_IRQCount <= 0)
+		if (a < C_IRQCount)
+			C_IRQCount -= a;
+		else
 		{
-			C_IRQ_enable = C_IRQ_reset;
 			C_IRQ_pending = true;
-			C_IRQCount = C_IRQLatch;
-			X6502_IRQBegin(FCEU_IQEXT);
+			// A hook can span several periods. Keep the cycles after expiry.
+			int32 elapsed = a - C_IRQCount;
+			C_IRQCount = C_IRQLatch ? C_IRQLatch - (elapsed % C_IRQLatch) : 0;
 		}
 	}
 
-	IRQEnd();
+	UpdateIRQLine();
 }
 
 struct PRGMapping
@@ -647,11 +658,7 @@ static DECLFW(RNBW_ExpAudioWr)
 static DECLFR(RNBW_0x4011Rd)
 {
 	if (C_IRQ_IPCM_ack)
-	{
-		C_IRQ_pending = false;
-		C_IRQ_enable = C_IRQ_reset;
-		IRQEnd();
-	}
+		AcknowledgeCPUIRQ();
 
 	if (!(audio_output & 0x04))
 		return X.DB;
@@ -711,7 +718,7 @@ static DECLFR(RNBW_0x4100Rd)
 		uint8 rv = (S_IRQ_HBlank ? 0x80 : 0) | (S_IRQ_in_frame ? 0x40 : 0);
 		S_IRQ_pending = false;
 		S_IRQ_ready = 0;
-		IRQEnd();
+		UpdateIRQLine();
 		return rv;
 	}
 	case 0x4154:
@@ -731,7 +738,7 @@ static DECLFR(RNBW_0x4100Rd)
 	case 0x4160:
 		return MAPPER_PLATFORM_VERSION;
 	case 0x4161:
-		return (S_IRQ_pending ? 0x80 : 0) | (C_IRQ_pending ? 0x40 : 0);
+		return GetIRQStatus();
 
 	default:
 		return CartBR(A);
@@ -922,10 +929,12 @@ static DECLFW(RNBW_0x4100Wr)
 		break;
 	case 0x4151:
 		S_IRQ_enable = true;
+		UpdateIRQLine();
 		break;
 	case 0x4152:
 		S_IRQ_pending = false;
 		S_IRQ_enable = false;
+		UpdateIRQLine();
 		break;
 	case 0x4153:
 		if (V == 0)
@@ -943,23 +952,22 @@ static DECLFW(RNBW_0x4100Wr)
 	case 0x4158:
 		C_IRQLatch &= 0x00FF;
 		C_IRQLatch |= V << 8;
-		C_IRQCount = C_IRQLatch;
 		break;
 	case 0x4159:
 		C_IRQLatch &= 0xFF00;
 		C_IRQLatch |= V;
-		C_IRQCount = C_IRQLatch;
 		break;
 	case 0x415A:
+		C_IRQ_pending = false;
 		C_IRQ_enable = V & 0x01;
 		C_IRQ_reset = (V & 0x02) >> 1;
 		C_IRQ_IPCM_ack = (V & 0x04) >> 2;
 		if (C_IRQ_enable)
 			C_IRQCount = C_IRQLatch;
+		UpdateIRQLine();
 		break;
 	case 0x415B:
-		C_IRQ_pending = false;
-		IRQEnd();
+		AcknowledgeCPUIRQ();
 		break;
 	// FPGA RAM auto R/W
 	case 0x415C:
@@ -1814,6 +1822,7 @@ static void RainbowReset(void)
 	audio_output = 0;
 	audio_volume = 0x0F;
 
+	UpdateIRQLine();
 	Sync();
 }
 
@@ -1927,6 +1936,7 @@ static void RainbowClose(void)
 static void StateRestore(int version)
 {
 	Sync();
+	UpdateIRQLine();
 }
 
 // audio expansion
