@@ -23,6 +23,7 @@
 // documentation available here: https://github.com/BrokeStudio/rainbow-net
 
 #include "mapinc.h"
+#include "rainbow.h"
 #include "../ines.h"
 
 #include <algorithm>

@@ -62,36 +62,6 @@ extern uint8 MMC50x5130;
 extern uint8 MMC5HackSPScroll;
 extern uint8 MMC5HackSPPage;
 
-// Rainbow external shared buffers/vars
-extern int RNBWHack;
-extern uint8 *RNBWHackExNTARAMPtr;
-extern uint8 *RNBWHackVROMPtr;
-extern uint32 RNBWHackVROMMask;
-extern uint8 RNBWHackNTbank[5];
-extern uint8 RNBWHackNTcontrol[5];
-extern uint8 RNBWHackBGBankOffset;
-extern uint8 RNBWHackCurSprite;
-extern uint8 RNBWHackSplitEnable;
-extern uint8 RNBWHackWindowXStartTile;
-extern uint8 RNBWHackWindowXEndTile;
-extern uint8 RNBWHackWindowYStart;
-extern uint8 RNBWHackWindowYEnd;
-extern uint8 RNBWHackSplitXScroll;
-extern uint8 RNBWHackSplitYScroll;
-extern uint8 *RNBWHackSplitNTARAMPtr;
-extern uint8 RNBWHackFillTile, RNBWHackFillAttr;
-
-inline bool RainbowInSplit(int x) {
-	if (!RNBWHackSplitEnable) return false;
-	const int start = RNBWHackWindowXStartTile, end = RNBWHackWindowXEndTile;
-	// A window with start > end wraps across the right edge of the screen.
-	return start <= end ? (x >= start && x <= end) : (x >= start || x <= end);
-}
-
-inline bool RainbowFillEnabled(int nt) {
-	return (RNBWHackNTcontrol[nt] & 0x20) != 0;
-}
-
 extern int PEC586Hack;
 
 // VRCV extarnal shared buffers/vars

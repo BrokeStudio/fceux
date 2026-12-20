@@ -22,6 +22,7 @@
 #include "types.h"
 #include "x6502.h"
 #include "fceu.h"
+#include "boards/rainbow.h"
 #include "ppu.h"
 #include "nsf.h"
 #include "sound.h"
