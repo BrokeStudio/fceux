@@ -108,10 +108,9 @@ pshift[1] <<= 8;
 	// Fill replaces the tile index and palette only. CHR banking still depends on the tile position.
 	if (split)
 		C = RainbowGetSplitCHR(vadr, source);
-	else if (control & 2) {
-		const uint32 bank = (RNBWHackBGBankOffset << 6) | (RNBWHackExNTARAMPtr[extOffset] & 0x3f);
-		C = RNBWHackVROMPtr + (((bank << 12) | (vadr & 0xfff)) & RNBWHackVROMMask);
-	} else
+	else if (control & 2)
+		C = RainbowGetExtendedCHR(vadr, extOffset);
+	else
 		C = VRAMADR(vadr);
 #else
 	#ifdef PPUT_MMC5CHR1

@@ -40,6 +40,13 @@ struct RainbowSplitSource
 	int tileX, tileY, fineY;
 };
 
+// $4121 selects a 256 KiB block, and the tile's low six extension bits select a 4 KiB bank.
+inline uint8 *RainbowGetExtendedCHR(uint32 address, int extOffset)
+{
+	const uint32 bank = (RNBWHackBGBankOffset << 6) | (RNBWHackExNTARAMPtr[extOffset] & 0x3F);
+	return RNBWHackVROMPtr + (((bank << 12) | (address & 0xFFF)) & RNBWHackVROMMask);
+}
+
 uint8 *RainbowGetSplitCHR(uint32 address, const RainbowSplitSource &source);
 
 // Scroll from the absolute screen column and visible scanline, independent of the window bounds.

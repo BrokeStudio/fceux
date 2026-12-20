@@ -996,8 +996,7 @@ uint8 *RainbowGetSplitCHR(uint32 address, const RainbowSplitSource &source)
 
 	// Extended tiles use a 4 KiB bank at the scrolled position, even in fill mode.
 	const int offset = ((control & 0x0C) << 8) | (source.tileY << 5) | source.tileX;
-	const uint32 bank = (RNBWHackBGBankOffset << 6) | (RNBWHackExNTARAMPtr[offset] & 0x3F);
-	return RNBWHackVROMPtr + (((bank << 12) | (address & 0xFFF)) & RNBWHackVROMMask);
+	return RainbowGetExtendedCHR(address, offset);
 }
 
 static uint8 RainbowReadBackground(uint32 addr)
