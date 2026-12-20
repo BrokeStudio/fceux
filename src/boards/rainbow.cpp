@@ -289,17 +289,14 @@ static void IRQEnd()
 
 static void RainbowIRQ(int a)
 {
-
 	// Scanline IRQ
-	int sl = newppu_get_scanline() - 1;
+	int sl = newppu ? newppu_get_scanline() - 1 : scanline; // -1 because FCEUX's new PPU counts the pre-render scanline as line 0.
 	int dot = newppu_get_dot();
 
-	S_IRQ_jitter_counter += a;
-
-	if (dot >= 256)
-		S_IRQ_HBlank = true;
+	if (S_IRQ_pending)
+		S_IRQ_jitter_counter += a;
 	else
-		S_IRQ_HBlank = false;
+		S_IRQ_jitter_counter = 0;
 
 	if (!PPUON || sl >= 241)
 	{
@@ -359,6 +356,8 @@ static void RainbowIRQ(int a)
 			S_IRQ_jitter_counter = 0;
 		}
 	}
+
+	S_IRQ_HBlank = S_IRQ_in_frame && dot >= 256;
 
 	// Cycle Counter IRQ
 	if (C_IRQ_enable)
@@ -673,10 +672,12 @@ static DECLFR(RNBW_0x4100Rd)
 	case 0x4120:
 		return (chr_chip << 6) | (chr_spr_ext_mode << 5) | (RNBWHackSplitEnable << 4) | chr_mode;
 	case 0x4150:
-		return newppu_get_scanline() - 1; // -1 because FCEUX's new PPU counts the pre-render scanline as line 0.
+		if (!S_IRQ_in_frame)
+			return 0xFF;
+		return newppu ? newppu_get_scanline() - 1 : scanline; // -1 because FCEUX's new PPU counts the pre-render scanline as line 0.
 	case 0x4151:
 	{
-		uint8 rv = (S_IRQ_HBlank ? 0x80 : 0) | (S_IRQ_in_frame ? 0x40 : 0 | (S_IRQ_pending ? 0x01 : 0));
+		uint8 rv = (S_IRQ_HBlank ? 0x80 : 0) | (S_IRQ_in_frame ? 0x40 : 0);
 		S_IRQ_pending = false;
 		S_IRQ_ready = 0;
 		IRQEnd();
@@ -896,7 +897,12 @@ static DECLFW(RNBW_0x4100Wr)
 		S_IRQ_enable = false;
 		break;
 	case 0x4153:
-		S_IRQ_offset = V > 169 ? 169 : V;
+		if (V == 0)
+			S_IRQ_offset = 1;
+		else if (V > 170)
+			S_IRQ_offset = 170;
+		else
+			S_IRQ_offset = V;
 		break;
 	// CPU parity
 	case 0x4157:
