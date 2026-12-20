@@ -1053,10 +1053,14 @@ uint8 FASTCALL RainbowPPURead(uint32 A)
 		if (ppuphase == PPUPHASE_OBJ && SpriteON) // sprite fetch
 		{
 			if (chr_spr_ext_mode)
-				if (Sprite16)
-					return RNBWHackVROMPtr[((SPR_bank[RNBWHackCurSprite] << 13) & RNBWHackVROMMask) + (address)]; // TODO: test + fix
-				else
-					return RNBWHackVROMPtr[((SPR_bank[RNBWHackCurSprite] << 12) & RNBWHackVROMMask) + (address)];
+			{
+				// $4240 supplies the upper bank bits shared by all sprites.
+				const uint32 bankShift = Sprite16 ? 13 : 12;
+				const uint32 upper = SPR_bank_offset & (Sprite16 ? 0x03 : 0x07);
+				const uint32 bank = (upper << 8) | SPR_bank[RNBWHackCurSprite];
+				const uint32 offset = address & ((1u << bankShift) - 1);
+				return RNBWHackVROMPtr[((bank << bankShift) | offset) & RNBWHackVROMMask];
+			}
 			else
 			{
 				return VPage[address >> 9][address]; // TODO: FIXME?
