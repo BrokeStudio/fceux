@@ -200,8 +200,8 @@ static SFORMAT RainbowStateRegs[] =
 				{&RNBWHackSplitEnable, 1, "WENA"},
 				{&RNBWHackWindowXStartTile, 1, "WXST"},
 				{&RNBWHackWindowXEndTile, 1, "WXEN"},
-				// {&RNBWHackWindowYStart, 1, "WYST"},
-				// {&RNBWHackWindowYEnd, 1, "WYEN"},
+				{&RNBWHackWindowYStart, 1, "WYST"},
+				{&RNBWHackWindowYEnd, 1, "WYEN"},
 				{&RNBWHackSplitXScroll, 1, "WXSC"},
 				{&RNBWHackSplitYScroll, 1, "WYSC"},
 
@@ -916,16 +916,16 @@ static DECLFW(RNBW_0x4100Wr)
 		RNBWHackWindowXEndTile = V & 0x1F;
 		break;
 	case 0x4172:
-		// RNBWHackWindowYStart = V; // TODO
+		RNBWHackWindowYStart = V;
 		break;
 	case 0x4173:
-		// RNBWHackWindowYEnd = V; // TODO
+		RNBWHackWindowYEnd = V;
 		break;
 	case 0x4174:
 		RNBWHackSplitXScroll = V & 0x1F;
 		break;
 	case 0x4175:
-		RNBWHackSplitYScroll = V;
+		RNBWHackSplitYScroll = std::min<uint8>(V, 239);
 		break;
 	case 0x4240:
 		SPR_bank_offset = V;

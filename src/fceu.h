@@ -74,6 +74,8 @@ extern uint8 RNBWHackCurSprite;
 extern uint8 RNBWHackSplitEnable;
 extern uint8 RNBWHackWindowXStartTile;
 extern uint8 RNBWHackWindowXEndTile;
+extern uint8 RNBWHackWindowYStart;
+extern uint8 RNBWHackWindowYEnd;
 extern uint8 RNBWHackSplitXScroll;
 extern uint8 RNBWHackSplitYScroll;
 extern uint8 *RNBWHackSplitNTARAMPtr;

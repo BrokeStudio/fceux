@@ -353,6 +353,8 @@ uint8 RNBWHackCurSprite;
 uint8 RNBWHackSplitEnable;
 uint8 RNBWHackWindowXStartTile;
 uint8 RNBWHackWindowXEndTile;
+uint8 RNBWHackWindowYStart;
+uint8 RNBWHackWindowYEnd;
 uint8 RNBWHackSplitXScroll;
 uint8 RNBWHackSplitYScroll;
 uint8 *RNBWHackSplitNTARAMPtr;
