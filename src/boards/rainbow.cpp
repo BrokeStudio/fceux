@@ -124,6 +124,11 @@ static uint8 chr_spr_ext_mode;
 static uint8 SPR_bank_offset;
 static uint8 SPR_bank[64];
 
+// Slow OAM
+static uint8 oamSlowPage, oamExtPage, oamSpriteLimit;
+static uint8 oamCode[256 * 5 + 1]; // $4280-$4780, including the final RTS
+static uint8 oamCodeLocked;
+
 // Audio
 static uint8 audio_output;
 static uint8 audio_volume;
@@ -189,6 +194,13 @@ static SFORMAT RainbowStateRegs[] =
 				{&chr_spr_ext_mode, 1, "SPRE"},
 				{SPR_bank, 64, "SPRB"},
 				{&SPR_bank_offset, 1, "SPRO"},
+
+				// Built-in OAM routines
+				{&oamSlowPage, 1, "OSPG"},
+				{&oamExtPage, 1, "OEPG"},
+				{&oamSpriteLimit, 1, "OLIM"},
+				{oamCode, sizeof(oamCode), "OCOD"},
+				{&oamCodeLocked, 1, "OLCK"},
 
 				// Nametables
 				{&RNBWHackNTbank, 5, "NTBK"},
@@ -616,8 +628,44 @@ static DECLFR(RNBW_0x4011Rd)
 	return IPCM_val;
 }
 
+static void GenerateOAMCode(bool extended)
+{
+	const uint8 page = extended ? oamExtPage : oamSlowPage;
+	const uint8 *source = FPGA_RAM + 0x1800 + (page << 8);
+	const unsigned count = (oamSpriteLimit + 1) * (extended ? 1 : 4);
+	uint8 *code = oamCode + (extended ? 2 : 0);
+	for (unsigned i = 0; i < count; ++i)
+	{
+		*code++ = 0xA9; // LDA #value
+		*code++ = source[extended ? i * 4 : i];
+		*code++ = 0x8D; // STA $42xx or $2004
+		*code++ = extended ? i : 0x04;
+		*code++ = extended ? 0x42 : 0x20;
+	}
+	*code = 0x60; // RTS
+}
+
 static DECLFR(RNBW_0x4100Rd)
 {
+	if (A >= 0x4280 && A < 0x4280 + sizeof(oamCode))
+	{
+		if (!fceuindbg)
+		{
+			if (!oamCodeLocked && A == 0x4280)
+			{
+				GenerateOAMCode(false);
+				oamCodeLocked = 1;
+			}
+			else if (A >= 0x4282)
+			{
+				if (!oamCodeLocked && A == 0x4282)
+					GenerateOAMCode(true);
+				oamCodeLocked = 0;
+			}
+		}
+		return oamCode[A - 0x4280];
+	}
+
 	switch (A)
 	{
 	case 0x4100:
@@ -931,6 +979,15 @@ static DECLFW(RNBW_0x4100Wr)
 		break;
 	case 0x4240:
 		SPR_bank_offset = V;
+		break;
+	case 0x4241:
+		oamSlowPage = V & 0x07;
+		break;
+	case 0x4242:
+		oamExtPage = V & 0x07;
+		break;
+	case 0x4243:
+		oamSpriteLimit = V & 0x3F;
 		break;
 	case 0x41A9:
 		audio_output = V & 0x07;
@@ -1666,6 +1723,10 @@ static void RainbowReset(void)
 	// reset
 	reset_step = 0;
 
+	oamSlowPage = 7;
+	oamExtPage = 6;
+	oamCodeLocked = 0;
+
 	// PRG - 32K banks mapped to first PRG-ROM bank
 	prg_rom_mode = PRG_ROM_MODE_0;
 	prg_ram_mode = PRG_RAM_MODE_0;
@@ -1720,6 +1781,8 @@ static void RainbowReset(void)
 
 static void RainbowPower(void)
 {
+	oamSpriteLimit = 0;
+	memset(oamCode, 0, sizeof(oamCode));
 
 	// mapper init
 	RainbowReset();
