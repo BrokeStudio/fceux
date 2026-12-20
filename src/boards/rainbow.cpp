@@ -127,10 +127,6 @@ static uint8 SPR_bank[64];
 static uint8 audio_output;
 static uint8 audio_volume;
 
-// Fill mode
-static uint8 fill_mode_tile;
-static uint8 fill_mode_attr;
-
 // Scanline IRQ
 static bool S_IRQ_enable, S_IRQ_pending, S_IRQ_in_frame, S_IRQ_HBlank;
 static uint8 S_IRQ_latch, S_IRQ_offset, S_IRQ_jitter_counter;
@@ -213,8 +209,8 @@ static SFORMAT RainbowStateRegs[] =
 				// audio_output et audio_volume
 
 				// Fill mode
-				{&fill_mode_tile, 1, "FILI"},
-				{&fill_mode_attr, 1, "FILA"},
+				{&RNBWHackFillTile, 1, "FILI"},
+				{&RNBWHackFillAttr, 1, "FILA"},
 
 				// Vector redirection
 				{&nmi_redirection, 1, "NMIE"},
@@ -627,7 +623,7 @@ static DECLFR(RNBW_0x4100Rd)
 	case 0x4120:
 		return (chr_chip << 6) | (chr_spr_ext_mode << 5) | (RNBWHackSplitEnable << 4) | chr_mode;
 	case 0x4150:
-		return newppu_get_scanline() - 1; // TODO: why -1?
+		return newppu_get_scanline() - 1; // -1 because FCEUX's new PPU counts the pre-render scanline as line 0.
 	case 0x4151:
 	{
 		uint8 rv = (S_IRQ_HBlank ? 0x80 : 0) | (S_IRQ_in_frame ? 0x40 : 0 | (S_IRQ_pending ? 0x01 : 0));
@@ -746,10 +742,10 @@ static DECLFW(RNBW_0x4100Wr)
 		break;
 	// Fill-mode
 	case 0x4124:
-		fill_mode_tile = V;
+		RNBWHackFillTile = V;
 		break;
 	case 0x4125:
-		fill_mode_attr = V & 0x03;
+		RNBWHackFillAttr = V & 0x03;
 		break;
 	// Nametables bank
 	case 0x4126:
@@ -953,26 +949,55 @@ static DECLFW(RNBW_0x4100Wr)
 }
 
 extern uint32 NTRefreshAddr;
-uint8 FASTCALL RainbowPPURead(uint32 A)
+
+// $2007 can be read while the PPU is in the background phase.
+// Mark CPU reads so they bypass fill and split while FCEUX handles PPUDATA buffering.
+static readfunc readPPUData;
+static bool readingPPUData;
+
+static DECLFR(RainbowReadPPUData)
 {
+	readingPPUData = true;
+	const uint8 value = readPPUData(A);
+	readingPPUData = false;
+	return value;
+}
 
-	int xt = NTRefreshAddr & 31;
-	int yt = (NTRefreshAddr >> 5) & 31;
-	int ntnum = (NTRefreshAddr >> 10) & 3;
+static uint8 RainbowReadBackground(uint32 addr)
+{
+	// A tile fetch can also land in the attribute area (coarse Y 30/31).
+	// BGData reads the tile at dot 0 and its attribute at dot 2 of each group.
+	const bool attribute = (addr & 0x3FF) >= 0x3C0 &&
+												 (addr != NTRefreshAddr || (newppu_get_dot() & 7) == 2);
+	const int x = NTRefreshAddr & 31;
+	const bool split = RainbowInSplit(x);
+	const int nt = split ? 4 : ((NTRefreshAddr >> 10) & 3);
 
-	bool split = false;
-	int linetile;
-	if (newppu)
+	// The new PPU selects a quadrant after the fetch. Repeat the two bits of $4125 in all four.
+	if (RainbowFillEnabled(nt))
+		return attribute ? RNBWHackFillAttr * 0x55 : RNBWHackFillTile;
+
+	if (split)
 	{
-		if (RNBWHackSplitEnable & (((RNBWHackWindowXStartTile <= RNBWHackWindowXEndTile) & ((xt >= RNBWHackWindowXStartTile) & (xt <= RNBWHackWindowXEndTile))) |
-															 ((RNBWHackWindowXStartTile > RNBWHackWindowXEndTile) & ((xt >= RNBWHackWindowXStartTile) | (xt <= RNBWHackWindowXEndTile)))))
-		{
-			static const int kHack = -1; // dunno if theres science to this or if it just fixes SDF (cant be bothered to think about it)
-			linetile = (newppu_get_scanline() + kHack + RNBWHackSplitYScroll) / 8;
-			split = true;
-		}
+		// FCEUX's new PPU counts the pre-render scanline as line 0.
+		// Visible scanlines therefore start at 1.
+		const int visibleY = newppu_get_scanline() - 1;
+		const int row = (visibleY + RNBWHackSplitYScroll) / 8;
+		if (attribute)
+			addr = (addr & ~(0x1C << 1)) | ((row & 0x1C) << 1);
+		else
+			addr = (addr & ~(31 << 5)) | ((row & 31) << 5);
+		return RNBWHackSplitNTARAMPtr[addr & 0x3FF];
 	}
 
+	if (attribute)
+		return FCEUPPU_GetAttr(nt, x, (NTRefreshAddr >> 5) & 31);
+
+	return vnapage[nt][addr & 0x3FF];
+}
+
+uint8 FASTCALL RainbowPPURead(uint32 A)
+{
 	if (A < 0x2000) // pattern table / CHR data
 	{
 		uint32 address = A;
@@ -997,9 +1022,9 @@ uint8 FASTCALL RainbowPPURead(uint32 A)
 		if (ppuphase == PPUPHASE_BG && ScreenON) // tile fetch
 		{
 
-			if (split)
+			if (newppu && RainbowInSplit(NTRefreshAddr & 31))
 			{
-				return RNBWHackVROMPtr[address & 0xFFF];
+				return RNBWHackVROMPtr[address & 0xFFF & RNBWHackVROMMask];
 			}
 
 			uint8 *tmp = FCEUPPU_GetCHR(A, NTRefreshAddr);
@@ -1012,133 +1037,11 @@ uint8 FASTCALL RainbowPPURead(uint32 A)
 		// default
 		return FFCEUX_PPURead_Default(A);
 	}
-	else if (A < 0x3F00) // tiles / attributes
-	{
-		if ((A & 0x3FF) >= 0x3C0)
-		{ // attributes
-			if (split)
-			{
-				// return 0x00;
-				// uint8 NT_1K_dest = (RNBWHackNTcontrol[4] & 0x0C) >> 2;
-				// uint8 NT_ext_mode = RNBWHackNTcontrol[4] & 0x03;
 
-				// REF NT: return 0x2000 | (v << 0xB) | (h << 0xA) | (vt << 5) | ht;
-				// REF AT: return 0x2000 | (v << 0xB) | (h << 0xA) | 0x3C0 | ((vt & 0x1C) << 1) | ((ht & 0x1C) >> 2);
+	if (A < 0x3F00 && !readingPPUData && ppuphase == PPUPHASE_BG && ScreenON)
+		return RainbowReadBackground(A);
 
-				// Attributes
-				// return FCEUPPU_GetAttr(ntnum, xt, yt);
-
-				// Fill-mode?
-				if (RNBWHackNTcontrol[4] & 0x20)
-					return fill_mode_attr | fill_mode_attr << 2 | fill_mode_attr << 4 | fill_mode_attr << 6;
-
-				A &= ~(0x1C << 1);					 // mask off VT
-				A |= (linetile & 0x1C) << 1; // mask on adjusted VT
-				return FPGA_RAM[RNBWHackNTbank[4] * 0x400 + (A & 0x3FF)];
-			}
-			else
-			{
-
-				// Fill-mode?
-				uint8 NT = (A >> 10) & 0x03;
-				if (RNBWHackNTcontrol[NT] & 0x20)
-					return fill_mode_attr | fill_mode_attr << 2 | fill_mode_attr << 4 | fill_mode_attr << 6;
-
-				return FCEUPPU_GetAttr(ntnum, xt, yt);
-			}
-		}
-		else
-		{ // tiles
-			if (split)
-			{
-				// Tiles
-
-				// Fill-mode?
-				if (RNBWHackNTcontrol[4] & 0x20)
-					return fill_mode_tile;
-
-				A &= ~((0x1F << 5) | (1 << 0xB)); // mask off VT and V
-				A |= (linetile & 31) << 5;				// mask on adjusted VT (V doesnt make any sense, I think)
-
-				// uint8 *tmp = FCEUPPU_GetCHR(A, NTRefreshAddr);
-				// if (tmp == NULL) return X.DB;
-				// else return *tmp;
-
-				return FPGA_RAM[RNBWHackNTbank[4] * 0x400 + (A & 0x3FF)];
-			}
-			else
-			{
-
-				// Fill-mode?
-				uint8 NT = (A >> 10) & 0x03;
-				if (RNBWHackNTcontrol[NT] & 0x20)
-					return fill_mode_tile;
-
-				return vnapage[(A >> 10) & 0x3][A & 0x3FF];
-			}
-		}
-		/*
-				if(split)
-				{
-					uint8 NT_1K_dest = (RNBWHackNTcontrol[4] & 0x0C) >> 2;
-					uint8 NT_ext_mode = RNBWHackNTcontrol[4] & 0x03;
-
-					static const int kHack = -1; //dunno if theres science to this or if it just fixes SDF (cant be bothered to think about it)
-					int linetile = (newppu_get_scanline() + kHack) / 8 + RNBWHackSplitYScroll;
-
-					//REF NT: return 0x2000 | (v << 0xB) | (h << 0xA) | (vt << 5) | ht;
-					//REF AT: return 0x2000 | (v << 0xB) | (h << 0xA) | 0x3C0 | ((vt & 0x1C) << 1) | ((ht & 0x1C) >> 2);
-
-					// TODO: need to handle 8x8 attributes
-					if((A & 0x3FF) >= 0x3C0)
-					{
-						// Attributes
-						return FCEUPPU_GetAttr(ntnum, xt, yt);
-
-						A &= ~(0x1C << 1); //mask off VT
-						A |= (linetile & 0x1C) << 1; //mask on adjusted VT
-						return FPGA_RAM[RNBWHackNTbank[4] * 0x400 + (A & 0x3FF)];
-					}
-					else
-					{
-						// Tiles
-						//A &= ~((0x1F << 5) | (1 << 0xB)); //mask off VT and V
-						//A |= (linetile & 31) << 5; //mask on adjusted VT (V doesnt make any sense, I think)
-
-						uint8 *tmp = FCEUPPU_GetCHR(A, NTRefreshAddr);
-						if (tmp == NULL) return X.DB;
-						else return *tmp;
-
-						return FPGA_RAM[RNBWHackNTbank[4] * 0x400 + (A & 0x3FF)];
-
-					}
-				}
-		*/
-		/*
-				if ((A & 0x3FF) >= 0x3C0)
-				{
-					uint8 NT = (A >> 10) & 0x03;
-					uint8 NT_1K_dest = (RNBWHackNTcontrol[NT] & 0x0C) >> 2;
-					uint8 NT_ext_mode = RNBWHackNTcontrol[NT] & 0x03;
-
-					// 8x8 attributes
-					if (NT_ext_mode & 0x01)
-					{
-						uint8 byte = FPGA_RAM[NT_1K_dest * 0x400 + (NTRefreshAddr & 0x3FF)];
-						//get attribute part and paste it 4x across the byte
-						byte >>= 6;
-						byte *= 0x55;
-						return byte;
-					}
-				}
-		*/
-
-		return vnapage[(A >> 10) & 0x3][A & 0x3FF];
-	}
-	else
-	{ // palette fetch
-		return FFCEUX_PPURead_Default(A);
-	}
+	return FFCEUX_PPURead_Default(A);
 }
 
 uint8 RainbowFlashID(uint8 chip, uint32 A)
@@ -1773,6 +1676,14 @@ static void RainbowPower(void)
 
 	// mapper init
 	RainbowReset();
+
+	// FCEUPPU_Power installs the same PPUDATA handler at every mirror.
+	if (GetReadHandler(0x2007) != RainbowReadPPUData)
+	{
+		readPPUData = GetReadHandler(0x2007);
+		for (int addr = 0x2007; addr < 0x4000; addr += 8)
+			SetReadHandler(addr, addr, RainbowReadPPUData);
+	}
 
 	SetReadHandler(0x4800, 0xFFFF, RNBW_0x4800Rd);
 	SetWriteHandler(0x4800, 0x5FFF, CartBW);

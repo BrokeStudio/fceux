@@ -42,6 +42,20 @@ if (X1 >= 2) {
 
 #ifdef PPUT_MMC5SP
 	vadr = (MMC5HackExNTARAMPtr[xs | (ys << 5)] << 4) + (vofs & 7);
+#elif defined(PPUT_RNBW)
+	// The old PPU reads tiles directly, bypassing RainbowPPURead. Slot 4 holds the split settings ($412F).
+	const bool split = RainbowInSplit(X1);
+	const int nt = split ? 4 : ((RefreshAddr >> 10) & 3);
+	const uint8 control = RNBWHackNTcontrol[nt];
+	const bool fill = RainbowFillEnabled(nt);
+	const int x = split ? ((X1 + RNBWHackSplitXScroll) & 31) : (RefreshAddr & 31);
+	const int y = split ? (((scanline + RNBWHackSplitYScroll) >> 3) & 31) : ((RefreshAddr >> 5) & 31);
+	const int offset = x | (y << 5);
+	const uint8 *names = split ? RNBWHackExNTARAMPtr : vnapage[nt];
+	// Control bits 2-3 select the 1 KiB page of per-tile palette and CHR bank data.
+	const int extOffset = ((control & 0x0C) << 8) | offset;
+	const uint8 tile = fill ? RNBWHackFillTile : names[offset];
+	vadr = (tile << 4) + (split ? ((scanline + RNBWHackSplitYScroll) & 7) : vofs);
 #else
 	zz = RefreshAddr & 0x1F;
 	C = vnapage[(RefreshAddr >> 10) & 3];
@@ -59,6 +73,16 @@ if (X1 >= 2) {
 #ifdef PPUT_MMC5SP
 	cc = MMC5HackExNTARAMPtr[0x3c0 + (xs >> 2) + ((ys & 0x1C) << 1)];
 	cc = ((cc >> ((xs & 2) + ((ys & 0x2) << 1))) & 3);
+#elif defined(PPUT_RNBW)
+	// The old PPU expects a single palette index in cc, so use $4125 directly.
+	if (fill)
+		cc = RNBWHackFillAttr;
+	else if (control & 1)
+		cc = RNBWHackExNTARAMPtr[extOffset] >> 6;
+	else {
+		cc = names[0x3c0 + (x >> 2) + ((y & 0x1C) << 1)];
+		cc = (cc >> ((x & 2) + ((y & 2) << 1))) & 3;
+	}
 #else
 	#ifdef PPUT_MMC5CHR1
 		cc = (MMC5HackExNTARAMPtr[RefreshAddr & 0x3ff] & 0xC0) >> 6;
@@ -77,6 +101,15 @@ pshift[1] <<= 8;
 #ifdef PPUT_MMC5SP
 	C = MMC5HackVROMPTR + vadr;
 	C += ((MMC5HackSPPage & 0x3f & MMC5HackVROMMask) << 12);
+#elif defined(PPUT_RNBW)
+	// Fill replaces the tile index and palette only. CHR banking still depends on the tile position.
+	if (split)
+		C = RNBWHackVROMPtr + (vadr & RNBWHackVROMMask);
+	else if (control & 2) {
+		const uint32 bank = (RNBWHackBGBankOffset << 6) | (RNBWHackExNTARAMPtr[extOffset] & 0x3f);
+		C = RNBWHackVROMPtr + (((bank << 12) | (vadr & 0xfff)) & RNBWHackVROMMask);
+	} else
+		C = VRAMADR(vadr);
 #else
 	#ifdef PPUT_MMC5CHR1
 		C = MMC5HackVROMPTR;
