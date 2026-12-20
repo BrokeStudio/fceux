@@ -534,6 +534,7 @@ static void Sync(void)
 			}
 			break;
 		case CHR_MODE_4:
+		default:
 			for (uint8 i = 0; i < 16; i++)
 			{
 				setchr512r(cart_chr_map, i << 9, chr[i] & 0x3FFF);
@@ -982,6 +983,23 @@ static bool RainbowGetNewPPUSplitSource(RainbowSplitSource &source)
 	return true;
 }
 
+uint8 *RainbowGetSplitCHR(uint32 address, const RainbowSplitSource &source)
+{
+	// Preserve the pattern table and bitplane selected by the PPU.
+	address = (address & ~7u) | source.fineY;
+	if (!RNBWHackVROMPtr)
+		return openBusCHR + address;
+
+	const uint8 control = RNBWHackNTcontrol[4];
+	if (!(control & 2) || chr_chip == CHR_CHIP_FPGA_RAM || chr_chip == CHR_CHIP_CIRAM)
+		return &VPage[address >> 9][address];
+
+	// Extended tiles use a 4 KiB bank at the scrolled position, even in fill mode.
+	const int offset = ((control & 0x0C) << 8) | (source.tileY << 5) | source.tileX;
+	const uint32 bank = (RNBWHackBGBankOffset << 6) | (RNBWHackExNTARAMPtr[offset] & 0x3F);
+	return RNBWHackVROMPtr + (((bank << 12) | (address & 0xFFF)) & RNBWHackVROMMask);
+}
+
 static uint8 RainbowReadBackground(uint32 addr)
 {
 	// A tile fetch can also land in the attribute area (coarse Y 30/31).
@@ -1051,10 +1069,7 @@ uint8 FASTCALL RainbowPPURead(uint32 A)
 
 			RainbowSplitSource source;
 			if (!readingPPUData && RainbowGetNewPPUSplitSource(source))
-			{
-				address = (address & ~7u) | source.fineY;
-				return RNBWHackVROMPtr[address & 0xFFF & RNBWHackVROMMask];
-			}
+				return *RainbowGetSplitCHR(A, source);
 
 			uint8 *tmp = FCEUPPU_GetCHR(A, NTRefreshAddr);
 			if (tmp == NULL)
@@ -2182,6 +2197,11 @@ void RAINBOW_Init(CartInfo *info)
 
 	// CHR
 	const uint32 chr_image_size = VROM_size * 8u * 1024u;
+	// A window can select a missing CHR source even when the other chip exists.
+	if (!chr_image_size || !CHRRAM)
+		for (uint32 offset = 0; offset < sizeof(openBusCHR); ++offset)
+			openBusCHR[offset] = static_cast<uint8>(offset);
+
 	CHRSIZE = 0;
 	if (chr_image_size != 0)
 	{
@@ -2197,8 +2217,6 @@ void RAINBOW_Init(CartInfo *info)
 	else
 	{
 		// Keep the full pattern-table window readable when the CHR-ROM is absent.
-		for (uint32 offset = 0; offset < sizeof(openBusCHR); ++offset)
-			openBusCHR[offset] = static_cast<uint8>(offset);
 		SetupCartCHRMapping(CHR_ROM_CHIP, openBusCHR, sizeof(openBusCHR), 0);
 	}
 

@@ -58,7 +58,7 @@ if (X1 >= 2) {
 	// Control bits 2-3 select the 1 KiB page of per-tile palette and CHR bank data.
 	const int extOffset = ((control & 0x0C) << 8) | offset;
 	const uint8 tile = fill ? RNBWHackFillTile : names[offset];
-	vadr = (tile << 4) + (split ? source.fineY : vofs);
+	vadr = (tile << 4) + vofs;
 #else
 	zz = RefreshAddr & 0x1F;
 	C = vnapage[(RefreshAddr >> 10) & 3];
@@ -107,7 +107,7 @@ pshift[1] <<= 8;
 #elif defined(PPUT_RNBW)
 	// Fill replaces the tile index and palette only. CHR banking still depends on the tile position.
 	if (split)
-		C = RNBWHackVROMPtr + (vadr & RNBWHackVROMMask);
+		C = RainbowGetSplitCHR(vadr, source);
 	else if (control & 2) {
 		const uint32 bank = (RNBWHackBGBankOffset << 6) | (RNBWHackExNTARAMPtr[extOffset] & 0x3f);
 		C = RNBWHackVROMPtr + (((bank << 12) | (vadr & 0xfff)) & RNBWHackVROMMask);

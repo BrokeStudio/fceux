@@ -40,6 +40,8 @@ struct RainbowSplitSource
 	int tileX, tileY, fineY;
 };
 
+uint8 *RainbowGetSplitCHR(uint32 address, const RainbowSplitSource &source);
+
 // Scroll from the absolute screen column and visible scanline, independent of the window bounds.
 inline RainbowSplitSource RainbowGetSplitSource(int screenTileX, int screenY)
 {
