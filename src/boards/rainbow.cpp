@@ -136,6 +136,7 @@ static uint8 audio_volume;
 // Scanline IRQ
 static bool S_IRQ_enable, S_IRQ_pending, S_IRQ_in_frame, S_IRQ_HBlank;
 static uint8 S_IRQ_latch, S_IRQ_offset, S_IRQ_jitter_counter;
+static uint8 S_IRQ_scanline, S_IRQ_last_ppu_scanline;
 
 // additional flags to emulate hardware correctly
 static float S_IRQ_dot_count;
@@ -243,6 +244,8 @@ static SFORMAT RainbowStateRegs[] =
 				{&S_IRQ_enable, 1, "PPUE"},
 				{&S_IRQ_pending, 1, "PPUP"},
 				{&S_IRQ_in_frame, 1, "PPUF"},
+				{&S_IRQ_scanline, 1, "PPUC"},
+				{&S_IRQ_last_ppu_scanline, 1, "PPUS"},
 				{&S_IRQ_HBlank, 1, "PPUH"},
 				{&S_IRQ_latch, 1, "PPUL"},
 				{&S_IRQ_jitter_counter, 1, "PPUJ"},
@@ -305,6 +308,16 @@ static void IRQEnd()
 	}
 }
 
+static void ResetScanlineTracking()
+{
+	S_IRQ_in_frame = false;
+	S_IRQ_scanline = 0;
+	S_IRQ_last_ppu_scanline = 0xFF;
+	S_IRQ_pending = false;
+	S_IRQ_ready = 0;
+	S_IRQ_last_SL_triggered = 0xFF;
+}
+
 static void RainbowIRQ(int a)
 {
 	// Scanline IRQ
@@ -316,27 +329,29 @@ static void RainbowIRQ(int a)
 	else
 		S_IRQ_jitter_counter = 0;
 
-	if (!PPUON || sl >= 241)
+	// The New PPU reports -1 during pre-render. The Old PPU can stay
+	// at 240 throughout VBlank and wrap directly to line 0.
+	if (!PPUON || sl < 0 || sl >= 241)
 	{
-		// whenever rendering is off for any reason (vblank or forced disable)
-		// the irq counter resets, as well as the inframe flag (easily verifiable from software)
-		S_IRQ_in_frame = false; // in-frame flag cleared
-		S_IRQ_pending = false;	// pending IRQ flag cleared
-		S_IRQ_ready = 0;
-		S_IRQ_last_SL_triggered = 255;
+		ResetScanlineTracking();
 		IRQEnd();
 	}
 	else
 	{
-		if (!S_IRQ_in_frame)
+		if (!S_IRQ_in_frame || sl < S_IRQ_last_ppu_scanline)
 		{
+			ResetScanlineTracking();
 			S_IRQ_in_frame = true;
-			S_IRQ_pending = false;
 			IRQEnd();
 		}
+		else if (sl != S_IRQ_last_ppu_scanline)
+			++S_IRQ_scanline;
+		S_IRQ_last_ppu_scanline = (uint8)sl;
 
 		// this is kind of hacky but result is pretty close to hardware
-		if ((sl == S_IRQ_latch) & (S_IRQ_ready == 0) & !S_IRQ_pending & (sl != S_IRQ_last_SL_triggered))
+		if (S_IRQ_latch < 242 && S_IRQ_scanline == S_IRQ_latch &&
+			!S_IRQ_ready && !S_IRQ_pending &&
+				S_IRQ_scanline != S_IRQ_last_SL_triggered)
 		{
 			S_IRQ_ready = 1;
 			S_IRQ_dot_count = (float)dot;
@@ -690,7 +705,7 @@ static DECLFR(RNBW_0x4100Rd)
 	case 0x4120:
 		return (chr_chip << 6) | (chr_spr_ext_mode << 5) | (RNBWHackSplitEnable << 4) | chr_mode;
 	case 0x4150:
-		return S_IRQ_in_frame ? RainbowGetScanline() : 0xFF;
+		return S_IRQ_in_frame ? S_IRQ_scanline : 0xFF;
 	case 0x4151:
 	{
 		uint8 rv = (S_IRQ_HBlank ? 0x80 : 0) | (S_IRQ_in_frame ? 0x40 : 0);
@@ -1778,8 +1793,7 @@ static void RainbowReset(void)
 
 	// Scanline IRQ
 	S_IRQ_enable = false;
-	S_IRQ_pending = false;
-	S_IRQ_in_frame = false;
+	ResetScanlineTracking();
 	S_IRQ_HBlank = false;
 	S_IRQ_offset = 135;
 
