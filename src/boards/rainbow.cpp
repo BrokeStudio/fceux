@@ -279,6 +279,24 @@ static SFORMAT SStateRegs[] =
 				{vpsg2, 4, "PSG2"}, // SAW
 				{0}};
 
+extern int linestartts;
+
+static inline int RainbowGetScanline()
+{
+	return newppu ? newppu_get_scanline() - 1 : scanline;
+}
+
+static inline int RainbowGetDot()
+{
+	if (newppu)
+		return newppu_get_dot();
+
+	int dot = PAL ? ((timestamp * 48 - linestartts) / 15)
+								: ((timestamp * 48 - linestartts) >> 4);
+
+	return dot - 16;
+}
+
 static void IRQEnd()
 {
 	if (!C_IRQ_pending & !S_IRQ_pending)
@@ -290,8 +308,8 @@ static void IRQEnd()
 static void RainbowIRQ(int a)
 {
 	// Scanline IRQ
-	int sl = newppu ? newppu_get_scanline() - 1 : scanline; // -1 because FCEUX's new PPU counts the pre-render scanline as line 0.
-	int dot = newppu_get_dot();
+	int sl = RainbowGetScanline();
+	int dot = RainbowGetDot();
 
 	if (S_IRQ_pending)
 		S_IRQ_jitter_counter += a;
@@ -672,9 +690,7 @@ static DECLFR(RNBW_0x4100Rd)
 	case 0x4120:
 		return (chr_chip << 6) | (chr_spr_ext_mode << 5) | (RNBWHackSplitEnable << 4) | chr_mode;
 	case 0x4150:
-		if (!S_IRQ_in_frame)
-			return 0xFF;
-		return newppu ? newppu_get_scanline() - 1 : scanline; // -1 because FCEUX's new PPU counts the pre-render scanline as line 0.
+		return S_IRQ_in_frame ? RainbowGetScanline() : 0xFF;
 	case 0x4151:
 	{
 		uint8 rv = (S_IRQ_HBlank ? 0x80 : 0) | (S_IRQ_in_frame ? 0x40 : 0);
@@ -1035,10 +1051,11 @@ static bool RainbowGetNewPPUSplitSource(RainbowSplitSource &source)
 
 	// BGData fetches tiles 2..33 at dots 0..255, then tiles 0..1 of the
 	// next line at dots 320..335. Scanline 0 is the pre-render line.
-	const int dot = newppu_get_dot();
+	int sl = RainbowGetScanline();
+	int dot = RainbowGetDot();
 	const bool prefetch = dot >= 320;
 	const int screenTileX = prefetch ? (dot - 320) / 8 : (dot / 8 + 2) & 31;
-	const int screenY = newppu_get_scanline() - (prefetch ? 0 : 1);
+	const int screenY = sl - (prefetch ? 0 : 1);
 	if (!RainbowInSplit(screenTileX, screenY))
 		return false;
 
@@ -1066,8 +1083,9 @@ static uint8 RainbowReadBackground(uint32 addr)
 {
 	// A tile fetch can also land in the attribute area (coarse Y 30/31).
 	// BGData reads the tile at dot 0 and its attribute at dot 2 of each group.
+	int dot = RainbowGetDot();
 	const bool attribute = (addr & 0x3FF) >= 0x3C0 &&
-												 (addr != NTRefreshAddr || (newppu_get_dot() & 7) == 2);
+												 (addr != NTRefreshAddr || (dot & 7) == 2);
 	const int x = NTRefreshAddr & 31;
 	RainbowSplitSource source;
 	const bool split = RainbowGetNewPPUSplitSource(source);
