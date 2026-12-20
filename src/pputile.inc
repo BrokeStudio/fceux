@@ -44,18 +44,21 @@ if (X1 >= 2) {
 	vadr = (MMC5HackExNTARAMPtr[xs | (ys << 5)] << 4) + (vofs & 7);
 #elif defined(PPUT_RNBW)
 	// The old PPU reads tiles directly, bypassing RainbowPPURead. Slot 4 holds the split settings ($412F).
-	const bool split = RainbowInSplit(X1);
+	// The last two of the 34 fetches wrap to screen columns 0 and 1.
+	const int screenTileX = X1 & 31;
+	const bool split = RainbowInSplit(screenTileX, scanline);
 	const int nt = split ? 4 : ((RefreshAddr >> 10) & 3);
 	const uint8 control = RNBWHackNTcontrol[nt];
 	const bool fill = RainbowFillEnabled(nt);
-	const int x = split ? ((X1 + RNBWHackSplitXScroll) & 31) : (RefreshAddr & 31);
-	const int y = split ? (((scanline + RNBWHackSplitYScroll) >> 3) & 31) : ((RefreshAddr >> 5) & 31);
+	const RainbowSplitSource source = split ? RainbowGetSplitSource(screenTileX, scanline) : RainbowSplitSource{};
+	const int x = split ? source.tileX : (RefreshAddr & 31);
+	const int y = split ? source.tileY : ((RefreshAddr >> 5) & 31);
 	const int offset = x | (y << 5);
-	const uint8 *names = split ? RNBWHackExNTARAMPtr : vnapage[nt];
+	const uint8 *names = split ? RNBWHackSplitNTARAMPtr : vnapage[nt];
 	// Control bits 2-3 select the 1 KiB page of per-tile palette and CHR bank data.
 	const int extOffset = ((control & 0x0C) << 8) | offset;
 	const uint8 tile = fill ? RNBWHackFillTile : names[offset];
-	vadr = (tile << 4) + (split ? ((scanline + RNBWHackSplitYScroll) & 7) : vofs);
+	vadr = (tile << 4) + (split ? source.fineY : vofs);
 #else
 	zz = RefreshAddr & 0x1F;
 	C = vnapage[(RefreshAddr >> 10) & 3];
