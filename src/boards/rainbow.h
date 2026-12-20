@@ -23,32 +23,33 @@ extern uint8 *RNBWHackSplitNTARAMPtr;
 extern uint8 RNBWHackFillTile, RNBWHackFillAttr;
 
 // Both endpoints are inclusive. Reversed bounds wrap on the corresponding axis.
-inline bool RainbowInRange(int value, int start, int end) {
+inline bool RainbowInRange(int value, int start, int end)
+{
 	return start <= end ? (value >= start && value <= end) : (value >= start || value <= end);
 }
 
-inline bool RainbowInSplit(int screenTileX) {
-	return RNBWHackSplitEnable &&
-		RainbowInRange(screenTileX, RNBWHackWindowXStartTile, RNBWHackWindowXEndTile);
+inline bool RainbowInSplit(int screenTileX, int screenY)
+{
+	return RNBWHackSplitEnable && screenY >= 0 && screenY < 240 &&
+				 RainbowInRange(screenTileX, RNBWHackWindowXStartTile, RNBWHackWindowXEndTile) &&
+				 RainbowInRange(screenY, RNBWHackWindowYStart, RNBWHackWindowYEnd);
 }
 
-inline bool RainbowInSplit(int screenTileX, int screenY) {
-	return RainbowInSplit(screenTileX) && screenY >= 0 && screenY < 240 &&
-		RainbowInRange(screenY, RNBWHackWindowYStart, RNBWHackWindowYEnd);
-}
-
-struct RainbowSplitSource {
+struct RainbowSplitSource
+{
 	int tileX, tileY, fineY;
 };
 
 // Scroll from the absolute screen column and visible scanline, independent of the window bounds.
-inline RainbowSplitSource RainbowGetSplitSource(int screenTileX, int screenY) {
+inline RainbowSplitSource RainbowGetSplitSource(int screenTileX, int screenY)
+{
 	const int tileX = (screenTileX + RNBWHackSplitXScroll) & 31;
 	const int sourceY = (screenY + RNBWHackSplitYScroll) % 240;
-	return { tileX, sourceY >> 3, sourceY & 7 };
+	return {tileX, sourceY >> 3, sourceY & 7};
 }
 
-inline bool RainbowFillEnabled(int nt) {
+inline bool RainbowFillEnabled(int nt)
+{
 	return (RNBWHackNTcontrol[nt] & 0x20) != 0;
 }
 

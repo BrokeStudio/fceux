@@ -964,6 +964,24 @@ static DECLFR(RainbowReadPPUData)
 	return value;
 }
 
+static bool RainbowGetNewPPUSplitSource(RainbowSplitSource &source)
+{
+	if (!newppu || !RNBWHackSplitEnable)
+		return false;
+
+	// BGData fetches tiles 2..33 at dots 0..255, then tiles 0..1 of the
+	// next line at dots 320..335. Scanline 0 is the pre-render line.
+	const int dot = newppu_get_dot();
+	const bool prefetch = dot >= 320;
+	const int screenTileX = prefetch ? (dot - 320) / 8 : (dot / 8 + 2) & 31;
+	const int screenY = newppu_get_scanline() - (prefetch ? 0 : 1);
+	if (!RainbowInSplit(screenTileX, screenY))
+		return false;
+
+	source = RainbowGetSplitSource(screenTileX, screenY);
+	return true;
+}
+
 static uint8 RainbowReadBackground(uint32 addr)
 {
 	// A tile fetch can also land in the attribute area (coarse Y 30/31).
@@ -971,7 +989,8 @@ static uint8 RainbowReadBackground(uint32 addr)
 	const bool attribute = (addr & 0x3FF) >= 0x3C0 &&
 												 (addr != NTRefreshAddr || (newppu_get_dot() & 7) == 2);
 	const int x = NTRefreshAddr & 31;
-	const bool split = RainbowInSplit(x);
+	RainbowSplitSource source;
+	const bool split = RainbowGetNewPPUSplitSource(source);
 	const int nt = split ? 4 : ((NTRefreshAddr >> 10) & 3);
 
 	// The new PPU selects a quadrant after the fetch. Repeat the two bits of $4125 in all four.
@@ -980,15 +999,22 @@ static uint8 RainbowReadBackground(uint32 addr)
 
 	if (split)
 	{
-		// FCEUX's new PPU counts the pre-render scanline as line 0.
-		// Visible scanlines therefore start at 1.
-		const int visibleY = newppu_get_scanline() - 1;
-		const int row = (visibleY + RNBWHackSplitYScroll) / 8;
-		if (attribute)
-			addr = (addr & ~(0x1C << 1)) | ((row & 0x1C) << 1);
-		else
-			addr = (addr & ~(31 << 5)) | ((row & 31) << 5);
-		return RNBWHackSplitNTARAMPtr[addr & 0x3FF];
+		const int tileX = source.tileX, tileY = source.tileY;
+		const int offset = tileX | (tileY << 5);
+		if (!attribute)
+			return RNBWHackSplitNTARAMPtr[offset];
+
+		// BGData selects a quadrant using the main scroll. Replicate the
+		// window's palette so that selection cannot shift it a second time.
+		const uint8 control = RNBWHackNTcontrol[4];
+		if (control & 1)
+		{
+			const int extOffset = ((control & 0x0C) << 8) | offset;
+			return (RNBWHackExNTARAMPtr[extOffset] >> 6) * 0x55;
+		}
+		const int attrOffset = 0x3C0 + (tileX >> 2) + ((tileY & 0x1C) << 1);
+		const int shift = (tileX & 2) + ((tileY & 2) << 1);
+		return ((RNBWHackSplitNTARAMPtr[attrOffset] >> shift) & 3) * 0x55;
 	}
 
 	if (attribute)
@@ -1023,8 +1049,10 @@ uint8 FASTCALL RainbowPPURead(uint32 A)
 		if (ppuphase == PPUPHASE_BG && ScreenON) // tile fetch
 		{
 
-			if (newppu && RainbowInSplit(NTRefreshAddr & 31))
+			RainbowSplitSource source;
+			if (!readingPPUData && RainbowGetNewPPUSplitSource(source))
 			{
+				address = (address & ~7u) | source.fineY;
 				return RNBWHackVROMPtr[address & 0xFFF & RNBWHackVROMMask];
 			}
 
