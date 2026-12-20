@@ -161,7 +161,9 @@ static uint16 fpga_ram_auto_rw_address;
 static uint8 fpga_ram_auto_rw_increment;
 
 // ESP message IRQ
-static uint8 ESP_IRQ_pending;
+static bool esp_enable;
+static bool esp_irq_enable;
+static bool has_esp_message_received;
 static uint8 rx_address, tx_address, rx_index;
 
 // Flash memory
@@ -272,7 +274,9 @@ static SFORMAT RainbowStateRegs[] =
 				{&C_IRQCount, 4, "CPUC"},
 
 				// ESP
-				{&ESP_IRQ_pending, 1, "ESPP"},
+				{&has_esp_message_received, 1, "ESPP"},
+				{&esp_enable, 1, "ESPE"},
+				{&esp_irq_enable, 1, "ESPI"},
 
 				{0}};
 
@@ -292,9 +296,6 @@ static SFORMAT SStateRegs[] =
 				{0}};
 
 static BrokeStudioFirmware *esp = NULL;
-static bool esp_enable;
-static bool esp_irq_enable;
-static bool has_esp_message_received;
 static bool esp_message_sent;
 
 static void esp_check_new_message()
@@ -311,17 +312,6 @@ static void esp_check_new_message()
 		rx_index = 0;
 		has_esp_message_received = true;
 	}
-}
-
-static bool esp_message_received()
-{
-	esp_check_new_message();
-	return has_esp_message_received;
-}
-
-static void clear_esp_message_received()
-{
-	has_esp_message_received = false;
 }
 
 extern int linestartts;
@@ -346,7 +336,7 @@ static uint8 GetIRQStatus()
 {
 	return (S_IRQ_enable && S_IRQ_pending ? 0x80 : 0) |
 				 (C_IRQ_enable && C_IRQ_pending ? 0x40 : 0) |
-				 (ESP_IRQ_pending ? 0x01 : 0);
+				 (esp_irq_enable && has_esp_message_received ? 0x01 : 0);
 }
 
 static void UpdateIRQLine()
@@ -460,7 +450,7 @@ static void RainbowIRQ(int a)
 	}
 
 	if (esp_irq_enable)
-		ESP_IRQ_pending = esp_message_received();
+		esp_check_new_message();
 
 	UpdateIRQLine();
 }
@@ -796,7 +786,9 @@ static DECLFR(RNBW_0x4100Rd)
 	}
 	case 0x4191:
 	{
-		uint8 esp_message_received_flag = esp_message_received() ? 0x80 : 0;
+		esp_check_new_message();
+		UpdateIRQLine();
+		uint8 esp_message_received_flag = has_esp_message_received ? 0x80 : 0;
 		uint8 esp_rts_flag = esp->getDataReadyIO() ? 0x40 : 0x00;
 		return esp_message_received_flag | esp_rts_flag;
 	}
@@ -991,10 +983,12 @@ static DECLFW(RNBW_0x4100Wr)
 		break;
 	case 0x4151:
 		S_IRQ_enable = true;
+		UpdateIRQLine();
 		break;
 	case 0x4152:
 		S_IRQ_pending = false;
 		S_IRQ_enable = false;
+		UpdateIRQLine();
 		break;
 	case 0x4153:
 		if (V == 0)
@@ -1012,23 +1006,22 @@ static DECLFW(RNBW_0x4100Wr)
 	case 0x4158:
 		C_IRQLatch &= 0x00FF;
 		C_IRQLatch |= V << 8;
-		C_IRQCount = C_IRQLatch;
 		break;
 	case 0x4159:
 		C_IRQLatch &= 0xFF00;
 		C_IRQLatch |= V;
-		C_IRQCount = C_IRQLatch;
 		break;
 	case 0x415A:
+		C_IRQ_pending = false;
 		C_IRQ_enable = V & 0x01;
 		C_IRQ_reset = (V & 0x02) >> 1;
 		C_IRQ_IPCM_ack = (V & 0x04) >> 2;
 		if (C_IRQ_enable)
 			C_IRQCount = C_IRQLatch;
+		UpdateIRQLine();
 		break;
 	case 0x415B:
-		C_IRQ_pending = false;
-		IRQEnd();
+		AcknowledgeCPUIRQ();
 		break;
 	// FPGA RAM auto R/W
 	case 0x415C:
@@ -1087,10 +1080,14 @@ static DECLFW(RNBW_0x4100Wr)
 	case 0x4190:
 		esp_enable = V & 0x01;
 		esp_irq_enable = V & 0x02;
+		UpdateIRQLine();
 		break;
 	case 0x4191:
 		if (esp_enable)
-			clear_esp_message_received();
+		{
+			has_esp_message_received = false;
+			UpdateIRQLine();
+		}
 		else
 			FCEU_printf("RAINBOW warning: $4190.0 is not set\n");
 		break;
@@ -1922,12 +1919,12 @@ static void RainbowReset(void)
 
 	// ESP / WiFi
 	esp_enable = false;
-	// clear_esp_message_received();
+	esp_irq_enable = false;
+	has_esp_message_received = false;
 	esp_message_sent = true;
 	// rx_address = 0;
 	// tx_address = 0;
 	// rx_index = 0;
-	ESP_IRQ_pending = 0;
 	UpdateIRQLine();
 	Sync();
 }
@@ -1996,13 +1993,6 @@ static void RainbowPower(void)
 
 	// ESP firmware
 	esp = new BrokeStudioFirmware;
-	// esp_enable = false;
-	// esp_irq_enable = false;
-	clear_esp_message_received();
-	// esp_message_sent = true;
-	// rx_address = 0;
-	// tx_address = 0;
-	// rx_index = 0;
 }
 
 static void RainbowClose(void)
