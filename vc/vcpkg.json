@@ -1,0 +1,13 @@
+{
+  "builtin-baseline": "0cd8f102740ded67d1f23db399054666f3b95c90",
+  "vcpkg-configuration": {
+    "overlay-triplets": ["triplets"]
+  },
+  "dependencies": [
+    {
+      "name": "curl",
+      "default-features": false,
+      "features": ["ssl"]
+    }
+  ]
+}

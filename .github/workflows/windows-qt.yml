@@ -154,7 +154,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}\vcpkg-binary-cache
-          key: vcpkg-${{ steps.version.outputs.image_version }}-${{ hashFiles('vcpkg/vcpkg.json', 'vcpkg/vcpkg-configuration.json', 'vcpkg/custom-triplets/**') }}
+          key: vcpkg-${{ steps.version.outputs.image_version }}-${{ hashFiles('vc/vcpkg.json', 'vc/curl-options.cmake', 'vc/triplets/**', 'vcpkg/vcpkg.json', 'vcpkg/vcpkg-configuration.json', 'vcpkg/custom-triplets/**') }}
 
       - name: Install libarchive (vcpkg)
         shell: pwsh
@@ -163,6 +163,7 @@ jobs:
           $cache = "$env:RUNNER_TEMP\vcpkg-binary-cache"
           New-Item -ItemType Directory -Force $cache | Out-Null
           $env:VCPKG_BINARY_SOURCES = "clear;files,$cache,readwrite"
+          "VCPKG_BINARY_SOURCES=$env:VCPKG_BINARY_SOURCES" >> $env:GITHUB_ENV
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet=x64-windows-rel --overlay-triplets=./custom-triplets
           if ($LASTEXITCODE -ne 0) { exit 1 }
 

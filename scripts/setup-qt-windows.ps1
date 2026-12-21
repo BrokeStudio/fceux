@@ -117,8 +117,9 @@ $ffmpegVersion = '5.1.2'
 $vulkanVersion = '1.4.363.0'
 $aqtVersion = '3.3.0'
 $aqtHash = '4f74d4c95c464d238d7e17ec2d9b7f22a7c333f0f5270a62584e2b47fc765150'
-$registry = Get-Content -LiteralPath "$source\vcpkg\vcpkg-configuration.json" -Raw | ConvertFrom-Json
-$baseline = $registry.'default-registry'.baseline
+# Use a checkout that contains the curl baseline. libarchive pins its own registry.
+$manifest = Get-Content -LiteralPath "$source\vc\vcpkg.json" -Raw | ConvertFrom-Json
+$baseline = $manifest.'builtin-baseline'
 $downloads = Join-Path $DependencyDirectory 'downloads'
 
 Write-Host "`nFCEUX Qt GUI - VS2022 x64 workspace setup"
@@ -294,6 +295,7 @@ $configure = @('-S', $source, '-B', $BuildDirectory,
     "-DCMAKE_PREFIX_PATH:PATH=$QtRoot", "-DQt6_DIR:PATH=$QtRoot\lib\cmake\Qt6",
     '-DQT=6', '-DPUBLIC_RELEASE=0', '-DUSE_LIBAV=ON',
     "-DSDL_INSTALL_PREFIX:PATH=$sdl", "-DFFMPEG_INSTALL_PREFIX:PATH=$ffmpeg",
+    "-DVCPKG_EXECUTABLE:FILEPATH=$vcpkg",
     "-DLIBARCHIVE_INSTALL_PREFIX:PATH=$archiveRoot",
     '-DFCEUX_QT_DEVELOPER_SETUP=ON',
     "-DCMAKE_DISABLE_FIND_PACKAGE_Vulkan:BOOL=$($SkipVulkan.IsPresent)",

@@ -1105,7 +1105,7 @@ InitConfig()
 	config->addOption("ripsubs", "SDL.RipSubs", "");
 	
 	// enable new PPU core
-	config->addOption("newppu", "SDL.NewPPU", 0);
+	config->addOption("newppu", "SDL.NewPPU", 1);
 
 	// PPU Viewer Preferences
 	config->addOption("SDL.NT_TileFocusPolicy", 0);

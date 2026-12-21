@@ -158,6 +158,8 @@ if(WIN32)
      #add_definitions( ${Qt5Widgets_DEFINITIONS}  )
      #include_directories( ${Qt5Widgets_INCLUDE_DIRS} )
      add_definitions( -DMSVC -D_CRT_SECURE_NO_WARNINGS )
+     # Match the native project where Windows macros clash with std::min/max.
+     set_property(SOURCE boards/rainbow.cpp APPEND PROPERTY COMPILE_DEFINITIONS NOMINMAX)
      add_definitions( -D__SDL__  -D__QT_DRIVER__  -DQT_DEPRECATED_WARNINGS )
      add_definitions( -DFCEUDEF_DEBUGGER )
      add_definitions( -D_USE_LIBARCHIVE )
@@ -165,13 +167,28 @@ if(WIN32)
      #add_definitions( /wd4018 ) # Integer comparison sign mismatch warnings
      include_directories( ${SDL_INSTALL_PREFIX}/include )
      include_directories( ${LIBARCHIVE_INSTALL_PREFIX}/include )
-     include_directories( ${CURL_INSTALL_PREFIX}/curl/include )
+     # Qt uses /MD. Keep static curl separate from the shared libarchive prefix.
+     find_program(VCPKG_EXECUTABLE vcpkg HINTS ENV VCPKG_ROOT ENV VCPKG_INSTALLATION_ROOT
+                  "$ENV{VSINSTALLDIR}/VC/vcpkg" "${CMAKE_GENERATOR_INSTANCE}/VC/vcpkg")
+     if(NOT VCPKG_EXECUTABLE)
+        message(FATAL_ERROR "Install vcpkg or set VCPKG_EXECUTABLE to vcpkg.exe")
+     endif()
+     set(curl_manifest "${PROJECT_SOURCE_DIR}/vc")
+     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                  "${curl_manifest}/vcpkg.json" "${curl_manifest}/curl-options.cmake"
+                  "${curl_manifest}/triplets/x64-fceux-md.cmake")
+     set(curl_root "${PROJECT_BINARY_DIR}/vcpkg_installed")
+     execute_process(COMMAND "${VCPKG_EXECUTABLE}" install --triplet=x64-fceux-md
+                     "--x-manifest-root=${curl_manifest}" "--x-install-root=${curl_root}"
+                     RESULT_VARIABLE curl_status)
+     if(NOT curl_status EQUAL 0)
+        message(FATAL_ERROR "vcpkg failed to install static curl")
+     endif()
+     find_package(CURL CONFIG REQUIRED PATHS "${curl_root}/x64-fceux-md" NO_DEFAULT_PATH)
      set( OPENGL_LDFLAGS  OpenGL::GL )
      set( SDL2_LDFLAGS  ${SDL_INSTALL_PREFIX}/lib/x64/SDL2.lib )
      set( LIBARCHIVE_LDFLAGS  ${LIBARCHIVE_INSTALL_PREFIX}/lib/archive.lib )
-     set( CURL_LIBRARIES  ${CURL_INSTALL_PREFIX}/curl/lib/libcurl_a.lib )
      set( SYS_LIBS  wsock32 ws2_32 vfw32 Htmlhelp )
-     set( CURL_SYS_LIBS Normaliz Wldap32 Crypt32 advapi32 ) #ws2_32
      set(APP_ICON_RESOURCES_WINDOWS  ${CMAKE_SOURCE_DIR}/icons/fceux.rc )
 
      if ( ${USE_LIBAV} )
@@ -310,7 +327,6 @@ else(WIN32)
           	set( SYS_LIBS  -lrt  -lpthread  -ldl)
         endif()
   endif()
-  set( CURL_SYS_LIBS )
 
 endif(WIN32)
 
@@ -933,9 +949,8 @@ target_link_libraries( ${APP_NAME}
    ${OPENGL_LDFLAGS}  
  	${SDL2_LDFLAGS}
 	${MINIZIP_LDFLAGS} ${ZLIB_LIBRARIES} ${LIBARCHIVE_LDFLAGS}
-	${CURL_LIBRARIES}
+	CURL::libcurl
 	${LUA_LDFLAGS} ${X264_LDFLAGS} ${X265_LDFLAGS} ${LIBAV_LDFLAGS}
-	${CURL_SYS_LIBS}
  	${SYS_LIBS}
 )
 

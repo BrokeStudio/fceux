@@ -30,6 +30,33 @@ See the [Qt README](src/drivers/Qt/readme.md) for Qt-specific documentation,
 including [configuration and storage](src/drivers/Qt/readme.md#configuration-and-storage).
 Future Qt-specific documentation belongs there; workspace setup remains below.
 
+## Building with libcurl on Windows
+
+Both Windows frontends restore the pinned manifest in `vc/vcpkg.json` automatically.
+Install the Visual Studio vcpkg component or set `VCPKG_ROOT` to a bootstrapped
+vcpkg checkout. The first build needs network access. No user-wide integration
+or extra curl DLL is required. The Windows `ssl` feature uses Schannel and the
+Windows certificate store. The triplets in `vc/triplets` restrict curl to HTTP
+and HTTPS. They disable curl's zlib support to avoid symbol conflicts with
+the original GUI's bundled zlib. The curl port still installs zlib as a build
+dependency.
+
+Visual Studio 2019 can use vcpkg from the same edition of Visual Studio 2026
+or 2022 installed in its default location. For other locations, set
+`VCPKG_ROOT` to the directory containing `vcpkg.exe` before starting the IDE.
+
+For the original GUI, run the following from a Visual Studio Developer Prompt
+with the project's C++ toolset installed. Use `Win32` for a 32-bit build.
+
+```bat
+msbuild vc\vc14_fceux.vcxproj /p:Configuration=Release /p:Platform=x64
+```
+
+MSBuild uses `x86-fceux` or `x64-fceux` for `/MT`. Qt uses
+`x64-fceux-md` for `/MD` and keeps the existing shared libarchive
+and zlib installation separate. The Qt setup script supplies vcpkg itself.
+For manual CMake builds, set `-DVCPKG_EXECUTABLE=.../vcpkg.exe` if needed.
+
 ## Windows Qt development (Visual Studio 2022)
 
 Install **Visual Studio 2022** with **Desktop development with C++**, including
