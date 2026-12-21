@@ -159,6 +159,10 @@ static uint16 irq_address;
 static uint16 fpga_ram_auto_rw_address;
 static uint8 fpga_ram_auto_rw_increment;
 
+// The mapper latches these registers even without an ESP attached.
+static bool esp_enable, esp_irq_enable;
+static uint8 rx_address, tx_address;
+
 // Flash memory
 static uint8 flash_mode[2];
 static uint8 flash_sequence[2];
@@ -265,6 +269,11 @@ static SFORMAT RainbowStateRegs[] =
 				{&C_IRQ_IPCM_ack, 1, "CPIA"},
 				{&C_IRQLatch, 4, "CPUL"},
 				{&C_IRQCount, 4, "CPUC"},
+
+				{&esp_enable, 1, "ESPE"},
+				{&esp_irq_enable, 1, "ESPI"},
+				{&rx_address, 1, "ESRX"},
+				{&tx_address, 1, "ESTX"},
 
 				{0}};
 
@@ -741,6 +750,15 @@ static DECLFR(RNBW_0x4100Rd)
 	case 0x4161:
 		return GetIRQStatus();
 
+	case 0x4190:
+		return (esp_enable ? 0x01 : 0) | (esp_irq_enable ? 0x02 : 0);
+	case 0x4191:
+	case 0x4192:
+		return 0; // No ESP to receive or send data.
+	case 0x4193:
+	case 0x4194:
+		return X.DB; // Write-only page selectors.
+
 	default:
 		return CartBR(A);
 	}
@@ -1022,6 +1040,19 @@ static DECLFW(RNBW_0x4100Wr)
 		break;
 	case 0x4175:
 		RNBWHackSplitYScroll = std::min<uint8>(V, 239);
+		break;
+	case 0x4190:
+		esp_enable = V & 0x01;
+		esp_irq_enable = V & 0x02;
+		break;
+	case 0x4191:
+	case 0x4192:
+		break; // No pending transfer to acknowledge.
+	case 0x4193:
+		rx_address = V & 0x07;
+		break;
+	case 0x4194:
+		tx_address = V & 0x07;
 		break;
 	case 0x4240:
 		SPR_bank_offset = V;
@@ -1823,6 +1854,9 @@ static void RainbowReset(void)
 	audio_output = 0;
 	audio_volume = 0x0F;
 
+	esp_enable = false;
+	esp_irq_enable = false;
+
 	UpdateIRQLine();
 	Sync();
 }
@@ -2240,6 +2274,7 @@ void RAINBOW_Init(CartInfo *info)
 	info->Close = RainbowClose;
 
 	RNBWbattery = info->battery;
+	rx_address = tx_address = 0;
 
 	// Approximate an unmapped PPU read with the low byte of its address.
 	for (uint32 offset = 0; offset < sizeof(openBusNT); ++offset)
