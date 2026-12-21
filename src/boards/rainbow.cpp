@@ -25,6 +25,7 @@
 #include "mapinc.h"
 #include "rainbow.h"
 #include "../ines.h"
+#include "RNBW/bootrom_chr.h"
 
 #include <algorithm>
 
@@ -372,7 +373,7 @@ static void RainbowIRQ(int a)
 				S_IRQ_dot_count -= (float)a * 3;
 		}
 
-		if ((S_IRQ_ready == 1) & !S_IRQ_pending)
+		if ((S_IRQ_ready == 1) && !S_IRQ_pending)
 		{
 			if (PAL)
 				S_IRQ_dot_count += (float)a * 3.2;
@@ -392,7 +393,7 @@ static void RainbowIRQ(int a)
 			}
 		}
 
-		if (S_IRQ_enable & !S_IRQ_pending & (S_IRQ_ready == 2))
+		if (S_IRQ_enable && !S_IRQ_pending & (S_IRQ_ready == 2))
 		{
 			S_IRQ_pending = true;
 			S_IRQ_ready = 0;
@@ -1048,7 +1049,7 @@ static DECLFW(RNBW_0x4100Wr)
 	}
 
 	// $4200-$423F Sprite 4K bank lower bits
-	if ((A >= 0x4200) & (A <= 0x423f))
+	if ((A >= 0x4200) && (A <= 0x423f))
 		SPR_bank[A & 0x3F] = V;
 }
 
