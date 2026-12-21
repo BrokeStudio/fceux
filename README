@@ -31,6 +31,7 @@ Table of Contents
 	  (Qt6 also needs OpenGLWidgets, which is part of Qt Base)
 	- Optional Qt Modules: Multimedia, Qml, UiTools and Help. Each one turns on a feature of
 	  fceux when it is found at build time. See "Qt modules" below.
+* libcurl - Required for Rainbow mapper
 * liblua5.1 (optional) - Will statically link internally if the system cannot provide this.
 * libx264 (optional) - H.264 video encoder for avi recording (recommended)
 * libx265 (optional) - H.265 video encoder for avi recording (recommended)

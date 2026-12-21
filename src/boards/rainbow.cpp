@@ -29,6 +29,7 @@
 #include "RNBW/bootrom_chr.h"
 
 #include <algorithm>
+#include <string>
 
 #ifndef RAINBOW_DEBUG_MAPPER
 #define RAINBOW_DEBUG_MAPPER 0
@@ -295,13 +296,13 @@ static SFORMAT SStateRegs[] =
 				{vpsg2, 4, "PSG2"}, // SAW
 				{0}};
 
-static BrokeStudioFirmware *esp = NULL;
+static RainbowEsp *esp = nullptr;
 static bool esp_message_sent;
 
 static void esp_check_new_message()
 {
 	// get new message if needed
-	if (esp_enable && esp->getDataReadyIO() && has_esp_message_received == false)
+	if (esp_enable && !has_esp_message_received && esp->getDataReadyIO())
 	{
 		uint8 message_length = esp->tx();
 		FPGA_RAM[0x1800 + (rx_address << 8)] = message_length;
@@ -1086,6 +1087,7 @@ static DECLFW(RNBW_0x4100Wr)
 		if (esp_enable)
 		{
 			has_esp_message_received = false;
+			esp_check_new_message();
 			UpdateIRQLine();
 		}
 		else
@@ -1102,6 +1104,10 @@ static DECLFW(RNBW_0x4100Wr)
 				esp->rx(FPGA_RAM[0x1800 + (tx_address << 8) + 1 + i]);
 			}
 			esp_message_sent = true;
+			// A synchronous reply fills RX even when the CPU never polls $4191
+			// and ESP interrupts are masked (e.g. double-buffered PCM).
+			esp_check_new_message();
+			UpdateIRQLine();
 		}
 		else
 			FCEU_printf("RAINBOW warning: $4190.0 is not set\n");
@@ -1992,7 +1998,12 @@ static void RainbowPower(void)
 	}
 
 	// ESP firmware
-	esp = new BrokeStudioFirmware;
+	// Keep images beside the ROM (or its archive), using the ROM's own name.
+	const std::string romPath = GameInfo->filename;
+	const std::string container = GameInfo->archiveFilename ? GameInfo->archiveFilename : GameInfo->filename;
+	const std::string directory = container.substr(0, container.find_last_of("/\\") + 1);
+	const std::string filename = romPath.substr(romPath.find_last_of("/\\") + 1);
+	esp = new RainbowEsp(directory + filename.substr(0, filename.find_last_of('.')));
 }
 
 static void RainbowClose(void)

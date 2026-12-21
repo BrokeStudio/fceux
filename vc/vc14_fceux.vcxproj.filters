@@ -839,6 +839,9 @@
     <ClCompile Include="..\src\boards\pec-586.cpp">
       <Filter>boards</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\boards\rainbow_fs.cpp">
+      <Filter>boards</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\boards\sa-9602b.cpp">
       <Filter>boards</Filter>
     </ClCompile>
@@ -1131,6 +1134,12 @@
       <Filter>boards</Filter>
     </ClCompile>
     <ClCompile Include="..\src\debugsymboltable.cpp" />
+    <ClCompile Include="..\src\boards\rainbow_esp.cpp">
+      <Filter>boards</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\boards\RNBW\pping.cpp">
+      <Filter>boards</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\boards\rainbow.cpp">
       <Filter>boards</Filter>
     </ClCompile>
@@ -1648,6 +1657,15 @@
     </ClInclude>
     <ClInclude Include="..\src\drivers\win\header_editor.h">
       <Filter>drivers\win</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\boards\RNBW\pping.h">
+      <Filter>boards</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\boards\rainbow_fs.h">
+      <Filter>boards</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\boards\rainbow_esp.h">
+      <Filter>boards</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
