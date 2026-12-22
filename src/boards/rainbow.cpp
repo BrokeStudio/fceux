@@ -1141,7 +1141,6 @@ static uint8 RainbowReadBackground(uint32 addr)
 	int dot = RainbowGetDot();
 	const bool attribute = (addr & 0x3FF) >= 0x3C0 &&
 												 (addr != NTRefreshAddr || (dot & 7) == 2);
-	const int x = NTRefreshAddr & 31;
 	RainbowSplitSource source;
 	const bool split = RainbowGetNewPPUSplitSource(source);
 	const int nt = split ? 4 : ((NTRefreshAddr >> 10) & 3);
@@ -1170,8 +1169,14 @@ static uint8 RainbowReadBackground(uint32 addr)
 		return ((RNBWHackSplitNTARAMPtr[attrOffset] >> shift) & 3) * 0x55;
 	}
 
-	if (attribute)
-		return FCEUPPU_GetAttr(nt, x, (NTRefreshAddr >> 5) & 31);
+	// BGData selects the quadrant from the raw attribute byte below.
+	// Only extended attributes supply a single palette for the whole tile.
+	const uint8 control = RNBWHackNTcontrol[nt];
+	if (attribute && (control & 1))
+	{
+		const int extOffset = ((control & 0x0C) << 8) | (NTRefreshAddr & 0x3FF);
+		return (RNBWHackExNTARAMPtr[extOffset] >> 6) * 0x55;
+	}
 
 	return vnapage[nt][addr & 0x3FF];
 }
