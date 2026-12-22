@@ -8,11 +8,14 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <condition_variable>
 #include <cstdlib>
+#include <curl/curl.h>
 #include <cstring>
 #include <iomanip>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -177,6 +180,95 @@ const RainbowFsFile* RainbowEsp::GetWorkingFile() const
 	return working_file.active ? getFileSystem(working_file.drive).FindFile(working_file.path) : nullptr;
 }
 
+struct RainbowEsp::Download
+{
+	RainbowFsTarget drive;
+	string filename;
+	std::thread worker;
+	std::atomic<bool> cancel { false };
+	std::atomic<bool> ready { false };
+	std::mutex mutex;
+	std::condition_variable processed;
+
+	CURL* curl = nullptr;
+	long status = 0;
+	CURLcode error = CURLE_OK;
+	file_download_results_t result = file_download_results_t::SUCCESS;
+	bool opened = false;
+	bool memoryError = false;
+	bool done = false;
+	const char* data = nullptr;
+	size_t length = 0;
+
+	bool accepted() const
+	{
+		return status == 200 || status == 203 || status == 204;
+	}
+
+	// Only the emulation thread touches the filesystem. Keep libcurl's buffer
+	// alive until it has consumed this chunk, without buffering a second file.
+	bool deliver(const char* buffer, size_t count)
+	{
+		std::unique_lock<std::mutex> lock(mutex);
+		data = buffer;
+		length = count;
+		ready = true;
+		processed.wait(lock, [this]() { return !ready || cancel; });
+		return !cancel && result == file_download_results_t::SUCCESS;
+	}
+
+	static size_t header(char* ptr, size_t size, size_t count, void* context)
+	{
+		Download& request = *static_cast<Download*>(context);
+		size_t bytes = size * count;
+		if(!request.opened && ((bytes == 2 && ptr[0] == '\r' && ptr[1] == '\n') || (bytes == 1 && ptr[0] == '\n'))) {
+			curl_easy_getinfo(request.curl, CURLINFO_RESPONSE_CODE, &request.status);
+			if(request.status < 200) return bytes;
+			// Stop before reading an error page. A 204 still opens an empty file.
+			if(!request.accepted() || !request.deliver(nullptr, 0)) return 0;
+		}
+		return bytes;
+	}
+
+	static size_t write(char* ptr, size_t size, size_t count, void* context)
+	{
+		Download& request = *static_cast<Download*>(context);
+		size_t bytes = size * count;
+		return request.opened && request.deliver(ptr, bytes) ? bytes : 0;
+	}
+
+	static int progress(void* context, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
+	{
+		return static_cast<Download*>(context)->cancel ? 1 : 0;
+	}
+
+	void run(const string& url)
+	{
+		curl = curl_easy_init();
+		if(curl) {
+			curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+			curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+			curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+			curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+			curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 15L);
+			curl_easy_setopt(curl, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
+			curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header);
+			curl_easy_setopt(curl, CURLOPT_HEADERDATA, this);
+			curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write);
+			curl_easy_setopt(curl, CURLOPT_WRITEDATA, this);
+			curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress);
+			curl_easy_setopt(curl, CURLOPT_XFERINFODATA, this);
+			curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+			error = curl_easy_perform(curl);
+			curl_easy_cleanup(curl);
+		} else {
+			error = CURLE_FAILED_INIT;
+		}
+		done = true;
+		ready = true;
+	}
+};
+
 RainbowEsp::RainbowEsp(const string& fsPath)
 {
 	UDBG("[Rainbow] RainbowEsp constructor");
@@ -253,18 +345,15 @@ RainbowEsp::RainbowEsp(const string& fsPath)
 
 	// load file sytems
 	this->loadFileSystems();
-
-	// Initialize download system
-	this->initDownload();
 }
 
 RainbowEsp::~RainbowEsp()
 {
 	UDBG("[Rainbow] RainbowEsp destructor");
+	cancelDownload();
 	cancelPing();
 	this->saveFileSystems();
 	this->closeConnection();
-	this->cleanupDownload();
 }
 
 void RainbowEsp::rx(uint8_t v)
@@ -287,6 +376,7 @@ uint8_t RainbowEsp::tx()
 	// Refresh buffer from network
 	this->receiveDataFromServer();
 	receivePingResult();
+	receiveDownloadResult();
 
 	// Fill buffer with the next message (if needed)
 	if(this->tx_buffer.empty() && !this->tx_messages.empty()) {
@@ -309,6 +399,7 @@ bool RainbowEsp::getDataReadyIO()
 {
 	this->receiveDataFromServer();
 	receivePingResult();
+	receiveDownloadResult();
 	return !(this->tx_buffer.empty() && this->tx_messages.empty());
 }
 
@@ -320,6 +411,7 @@ void RainbowEsp::processBufferedMessage()
 	assert(this->rx_buffer.size() == static_cast<deque<uint8_t>::size_type>(message_size) + 1); // Buffer size must match declared payload size
 
 	receivePingResult();
+	receiveDownloadResult();
 
 	// Process the message in RX buffer
 	switch(static_cast<toesp_cmds_t>(this->rx_buffer.at(1))) {
@@ -1251,8 +1343,8 @@ void RainbowEsp::processBufferedMessage()
 			UDBG("[Rainbow] ESP received command FILE_OPEN");
 			if(message_size >= 4) {
 				uint8_t config = this->rx_buffer.at(2);
-				FileConfig file_config = parseFileConfig(config);
-				if(!file_config.valid) break;
+				FileConfig file_config(config);
+				if(!file_config.isValid()) break;
 				if(file_config.drive == RainbowFsTarget::SdCard && !isSdCardFilePresent) break;
 				string filename;
 
@@ -1352,8 +1444,8 @@ void RainbowEsp::processBufferedMessage()
 				break;
 			}
 			uint8_t config = this->rx_buffer.at(2);
-			FileConfig file_config = parseFileConfig(config);
-			if(!file_config.valid) {
+			FileConfig file_config(config);
+			if(!file_config.isValid()) {
 				this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_EXISTS), 0 });
 				break;
 			}
@@ -1390,8 +1482,8 @@ void RainbowEsp::processBufferedMessage()
 				break;
 			}
 			uint8_t config = this->rx_buffer.at(2);
-			FileConfig file_config = parseFileConfig(config);
-			if(!file_config.valid) {
+			FileConfig file_config(config);
+			if(!file_config.isValid()) {
 				this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_DELETE), static_cast<uint8_t>(file_delete_results_t::MALFORMED_MESSAGE) });
 				break;
 			}
@@ -1503,8 +1595,8 @@ void RainbowEsp::processBufferedMessage()
 				break;
 			}
 			uint8_t config = this->rx_buffer.at(2);
-			FileConfig file_config = parseFileConfig(config);
-			if(!file_config.valid) {
+			FileConfig file_config(config);
+			if(!file_config.isValid()) {
 				this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), 0 });
 				break;
 			}
@@ -1565,8 +1657,8 @@ void RainbowEsp::processBufferedMessage()
 				break;
 			}
 			uint8_t config = this->rx_buffer.at(2);
-			FileConfig file_config = parseFileConfig(config);
-			if(!file_config.valid) {
+			FileConfig file_config(config);
+			if(!file_config.isValid()) {
 				this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
 				break;
 			}
@@ -1701,8 +1793,8 @@ void RainbowEsp::processBufferedMessage()
 				break;
 			}
 			uint8_t config = this->rx_buffer.at(2);
-			FileConfig file_config = parseFileConfig(config);
-			if(!file_config.valid) {
+			FileConfig file_config(config);
+			if(!file_config.isValid()) {
 				this->tx_messages.push_back({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_FS_INFO) });
 				break;
 			}
@@ -1806,8 +1898,8 @@ void RainbowEsp::processBufferedMessage()
 				break;
 			}
 			uint8_t config = this->rx_buffer.at(2);
-			FileConfig file_config = parseFileConfig(config);
-			if(!file_config.valid) {
+			FileConfig file_config(config);
+			if(!file_config.isValid()) {
 				this->tx_messages.push_back({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_INFO) });
 				break;
 			}
@@ -1848,65 +1940,89 @@ void RainbowEsp::processBufferedMessage()
 		{
 			UDBG("[Rainbow] ESP received command FILE_DOWNLOAD");
 
-			if(message_size < 2) {
+			string filename;
+
+			if(message_size < 6) {
+				sendDownloadResult(file_download_results_t::MALFORMED_MESSAGE);
 				break;
 			}
-			uint8_t config = this->rx_buffer.at(2);
-			FileConfig file_config = parseFileConfig(config);
 
-			if(file_config.valid && file_config.accessMode == FileAccessMode::Automatic) {
-				if(message_size > 6) {
-					// Parse
-					uint8_t const urlLength = this->rx_buffer.at(3);
-					if(message_size != urlLength + 5) {
-						break;
-					}
-					string const url(this->rx_buffer.begin() + 4, this->rx_buffer.begin() + 4 + urlLength);
-
-					uint8_t const path = this->rx_buffer.at(static_cast<uint8_t>(4 + urlLength));
-					uint8_t const file = this->rx_buffer.at(static_cast<uint8_t>(4 + 1 + urlLength));
-
-					// Delete existing file
-					if(path < NUM_FILE_PATHS && file < NUM_FILES) {
-						string filename = getAutoFilename(path, file);
-						if(getFileSystem(file_config.drive).RemoveFile(filename)) {
-							markFileSystemDirty(file_config.drive);
-							saveFileSystem(file_config.drive, this->fsPath + (file_config.drive == RainbowFsTarget::EspFlash ? ".esp.fs" : ".sd.fs"));
-						}
-					} else {
-						// Invalid path / file
-						this->tx_messages.push_back({
-							4,
-							static_cast<uint8_t>(fromesp_cmds_t::FILE_DOWNLOAD),
-							static_cast<uint8_t>(file_download_results_t::INVALID_DESTINATION),
-							0,
-							0
-						});
-						break;
-					}
-
-					// Download new file
-					this->downloadFile(url, path, file);
-				}
-			} else {
-				//TODO manual mode
-				UDBG("[Rainbow] ESP command FILE_DOWNLOAD manual mode not implemented");
+			uint8_t const urlLength = this->rx_buffer.at(3);
+			if(urlLength > message_size - 3) {
+				sendDownloadResult(file_download_results_t::MALFORMED_MESSAGE);
+				break;
 			}
+
+			uint8_t config = this->rx_buffer.at(2);
+			FileConfig file_config(config);
+
+			if(!file_config.isValid()) {
+				sendDownloadResult(file_download_results_t::MALFORMED_MESSAGE);
+				break;
+			}
+
+			if(file_config.accessMode == FileAccessMode::Automatic) { // auto mode
+				if(message_size < urlLength + 5) {
+					sendDownloadResult(file_download_results_t::MALFORMED_MESSAGE);
+					break;
+				}
+
+				uint8_t const path = this->rx_buffer.at(static_cast<uint8_t>(4 + urlLength));
+				uint8_t const file = this->rx_buffer.at(static_cast<uint8_t>(4 + 1 + urlLength));
+
+				if(path >= NUM_FILE_PATHS || file >= NUM_FILES) {
+					// Invalid path / file
+					UDBG("[Rainbow] Invalid path/file (" + std::to_string(path) + "/" + std::to_string(file) + ")");
+					sendDownloadResult(file_download_results_t::INVALID_DESTINATION);
+					break;
+				}
+
+				filename = getAutoFilename(path, file);
+			} else { // manual mode
+
+				if(message_size < urlLength + 4) {
+					sendDownloadResult(file_download_results_t::MALFORMED_MESSAGE);
+					break;
+				}
+
+				// get destination
+				uint8_t const filenameLength = this->rx_buffer.at(4 + urlLength);
+				if(filenameLength > message_size - (4 + urlLength) || filenameLength > MANUAL_MAX_PATH_LENGTH) {
+					sendDownloadResult(file_download_results_t::MALFORMED_MESSAGE);
+					break;
+				}
+
+				filename.assign(this->rx_buffer.begin() + 5 + urlLength, this->rx_buffer.begin() + 5 + urlLength + filenameLength);
+				if(!RainbowFs::IsValidPath(filename)) {
+					UDBG("[Rainbow] Invalid filename: " + filename);
+					sendDownloadResult(file_download_results_t::INVALID_DESTINATION);
+					break;
+				}
+			}
+
+			// Validate url
+			string const url(this->rx_buffer.begin() + 4, this->rx_buffer.begin() + 4 + urlLength);
+			if(url.find('\0') != string::npos || (url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0)) {
+				sendDownloadResult(file_download_results_t::UNKNOWN_OR_UNSUPPORTED_PROTOCOL);
+				break;
+			}
+
+			startDownload(url, file_config.drive, filename);
 			break;
 		}
 		case toesp_cmds_t::FILE_FORMAT:
 			UDBG("[Rainbow] ESP received command FILE_FORMAT");
 			if(message_size == 2) {
-				FileConfig fileConfig = parseFileConfig(rx_buffer.at(2));
-				if(!fileConfig.valid) break;
-				if(fileConfig.drive == RainbowFsTarget::SdCard && !isSdCardFilePresent) break;
-				getFileSystem(fileConfig.drive).Clear();
-				if(this->working_file.active && this->working_file.drive == fileConfig.drive) {
+				FileConfig file_config(rx_buffer.at(2));
+				if(!file_config.isValid()) break;
+				if(file_config.drive == RainbowFsTarget::SdCard && !isSdCardFilePresent) break;
+				getFileSystem(file_config.drive).Clear();
+				if(this->working_file.active && this->working_file.drive == file_config.drive) {
 					this->working_file.active = false;
 					this->working_file.path.clear();
 				}
-				markFileSystemDirty(fileConfig.drive);
-				saveFileSystem(fileConfig.drive, this->fsPath + (fileConfig.drive == RainbowFsTarget::EspFlash ? ".esp.fs" : ".sd.fs"));
+				markFileSystemDirty(file_config.drive);
+				saveFileSystem(file_config.drive, this->fsPath + (file_config.drive == RainbowFsTarget::EspFlash ? ".esp.fs" : ".sd.fs"));
 			}
 			break;
 		default:
@@ -1916,15 +2032,6 @@ void RainbowEsp::processBufferedMessage()
 
 	// Remove processed message
 	this->rx_buffer.clear();
-}
-
-FileConfig RainbowEsp::parseFileConfig(uint8_t config)
-{
-	FileConfig result;
-	result.valid = (config & ~0x03) == 0;
-	result.accessMode = (config & static_cast<uint8_t>(file_config_flags_t::ACCESS_MODE_MASK)) == 0 ? FileAccessMode::Automatic : FileAccessMode::Manual;
-	result.drive = (config & static_cast<uint8_t>(file_config_flags_t::DESTINATION_MASK)) == 0 ? RainbowFsTarget::EspFlash : RainbowFsTarget::SdCard;
-	return result;
 }
 
 uint8_t RainbowEsp::encodeFileConfig(FileAccessMode accessMode, RainbowFsTarget drive) const
@@ -2073,18 +2180,19 @@ void RainbowEsp::saveFileSystems()
 	saveFileSystem(RainbowFsTarget::SdCard, this->fsPath + ".sd.fs");
 }
 
-void RainbowEsp::saveFileSystem(RainbowFsTarget drive, string fsname, bool force)
+bool RainbowEsp::saveFileSystem(RainbowFsTarget drive, string fsname, bool force)
 {
 	uint8_t index = static_cast<uint8_t>(drive);
-	if(!force && !this->fileSystemsDirty[index]) return;
+	if(!force && !this->fileSystemsDirty[index]) return true;
 	string error;
 	if(!RainbowFs::Save(fsname, getFileSystem(drive), error)) {
 		rainbowLog("[Rainbow] Could not save file system image '" + fsname + "': " + error);
-		return;
+		return false;
 	}
 	this->fileSystemsDirty[index] = false;
 	if(drive == RainbowFsTarget::EspFlash) isEspFlashFilePresent = true;
 	else isSdCardFilePresent = true;
+	return true;
 }
 
 void RainbowEsp::markFileSystemDirty(RainbowFsTarget drive)
@@ -2259,7 +2367,7 @@ deque<uint8_t> RainbowEsp::read_socket(int& socket, bool isPersistentConnection)
 				deque<uint8_t> message({
 					static_cast<uint8_t>(msg_len + 1),
 					static_cast<uint8_t>(fromesp_cmds_t::MESSAGE_FROM_SERVER)
-			});
+				});
 				message.insert(message.end(), data.begin(), data.begin() + msg_len);
 				return message;
 			} else {
@@ -2549,120 +2657,150 @@ std::pair<bool, sockaddr> RainbowEsp::resolve_address(string address, uint16_t p
 	return std::make_pair(result, sa);
 }
 
-// disabled because CURL is not available for now
-// namespace
-// {
-// 	size_t download_write_callback(char* ptr, size_t size, size_t nmemb, void* userdata)
-// 	{
-// 		vector<uint8_t>* data = reinterpret_cast<vector<uint8_t>*>(userdata);
-// 		data->insert(data->end(), reinterpret_cast<uint8_t*>(ptr), reinterpret_cast<uint8_t*>(ptr + size * nmemb));
-// 		return size * nmemb;
-// 	}
-// }
-
-void RainbowEsp::initDownload()
+void RainbowEsp::sendDownloadResult(file_download_results_t result, int code)
 {
-	// disable CURL for now
-	// this->curl_handle = curl_easy_init();
-	// curl_easy_setopt(this->curl_handle, CURLOPT_SSL_VERIFYPEER, 0L);
-	// curl_easy_setopt(this->curl_handle, CURLOPT_WRITEFUNCTION, &download_write_callback);
-	// curl_easy_setopt(this->curl_handle, CURLOPT_FAILONERROR, 1L);
+	uint16_t value = static_cast<uint16_t>(code);
+	tx_messages.push_back({
+		4, static_cast<uint8_t>(fromesp_cmds_t::FILE_DOWNLOAD), static_cast<uint8_t>(result),
+		static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)
+	});
 }
-//disable CURL for now
-/*
-std::pair<uint8_t, uint8_t> RainbowEsp::curle_to_net_error(CURLcode curle)
-{
-	static std::map<CURLcode, std::pair<uint8_t, uint8_t>> const resolution = {
-		{
-			CURLE_UNSUPPORTED_PROTOCOL, std::pair<uint8_t, uint8_t>(
-				static_cast<uint8_t>(RainbowEsp::file_download_results_t::UNKNOWN_OR_UNSUPPORTED_PROTOCOL),
-				static_cast<uint8_t>(RainbowEsp::file_download_network_error_t::CONNECTION_LOST)
-			)
-		},
-		{
-			CURLE_WRITE_ERROR, std::pair<uint8_t, uint8_t>(
-				static_cast<uint8_t>(RainbowEsp::file_download_results_t::NETWORK_ERROR),
-				static_cast<uint8_t>(RainbowEsp::file_download_network_error_t::STREAM_WRITE)
-			)
-		},
-		{
-			CURLE_OUT_OF_MEMORY, std::pair<uint8_t, uint8_t>(
-				static_cast<uint8_t>(RainbowEsp::file_download_results_t::NETWORK_ERROR),
-				static_cast<uint8_t>(RainbowEsp::file_download_network_error_t::OUT_OF_RAM)
-			)
-		},
-	};
 
-	auto entry = resolution.find(curle);
-	if(entry != resolution.end()) {
-		return entry->second;
-	}
-	return std::pair<uint8_t, uint8_t>(
-		static_cast<uint8_t>(RainbowEsp::file_download_results_t::NETWORK_ERROR),
-		static_cast<uint8_t>(RainbowEsp::file_download_network_error_t::CONNECTION_FAILED)
-	);
-}
-*/
-void RainbowEsp::downloadFile(string const& url, uint8_t path, uint8_t file)
+void RainbowEsp::startDownload(const string& url, RainbowFsTarget drive, const string& filename)
 {
-	UDBG("[Rainbow] ESP download " + string(url.c_str()) + " -> (" + std::to_string((unsigned int)path) + "," + std::to_string((unsigned int)file) + ")");
-	//TODO asynchronous download using curl_multi_* (and maybe a thread, or regular ticks on rx/tx/getDataReadyIO)
-	/*
-	// Directly fail if the curl handle was not properly initialized or if WiFi is not enabled (wifiConfig bit 0)
-	if ((this->curl_handle == nullptr) || (wifiConfig & wifi_config_flags_t::WIFI_STATION_ENABLED == 0)) {
-		UDBG("[Rainbow] ESP download failed: no handle");
-		this->tx_messages.push_back({
-			2,
-			static_cast<uint8_t>(fromesp_cmds_t::FILE_DOWNLOAD),
-			static_cast<uint8_t>(file_download_results_t::NETWORK_ERROR),
-			0,
-			static_cast<uint8_t>(file_download_network_error_t::NOT_CONNECTED)
-		});
+	if(download || (url.compare(0, 8, "https://") == 0 && active_protocol == server_protocol_t::TCP_SECURED && tcp_socket != -1)) {
+		sendDownloadResult(file_download_results_t::TCP_CONNECTION_ACTIVE);
 		return;
 	}
-	*/
-	/* disable CURL for now
-		// Download file
-		vector<uint8_t> data;
-		curl_easy_setopt(this->curl_handle, CURLOPT_URL, url.c_str());
-		curl_easy_setopt(this->curl_handle, CURLOPT_WRITEDATA, (void*)&data);
-		CURLcode res = curl_easy_perform(this->curl_handle);
+	if(!(wifi_config & static_cast<uint8_t>(wifi_config_flags_t::WIFI_STATION_ENABLE))) {
+		sendDownloadResult(file_download_results_t::NETWORK_ERROR, static_cast<int>(file_download_network_error_t::NOT_CONNECTED));
+		return;
+	}
 
-		// Store data and write result message
-		if(res != CURLE_OK) {
-			UDBG("[Rainbow] ESP download failed");
-			std::pair<uint8_t, uint8_t> rainbow_error = curle_to_net_error(res);
-			this->tx_messages.push_back({
-				4,
-				static_cast<uint8_t>(fromesp_cmds_t::FILE_DOWNLOAD),
-				rainbow_error.first,
-				0,
-				rainbow_error.second
-			});
-		} else {
-			UDBG("[Rainbow] ESP download success");
-			// Store data
-			string filename = this->getAutoFilename(path, file);
-			FileStruct downloadedFile;
-			downloadedFile.drive = 0;
-			downloadedFile.filename = filename;
-			downloadedFile.data = std::move(data);
-			this->files.push_back(downloadedFile);
-			this->saveFileSystems();
+	struct CurlLibrary
+	{
+		CURLcode status = curl_global_init(CURL_GLOBAL_DEFAULT);
+		~CurlLibrary() { if(status == CURLE_OK) curl_global_cleanup(); }
+	};
+	static const CurlLibrary library;
+	if(library.status != CURLE_OK) {
+		sendDownloadResult(file_download_results_t::FAILED_TO_CONNECT_TO_URL, static_cast<int>(file_download_network_error_t::DOWNLOAD_CONNECT_FAILED));
+		return;
+	}
 
-			// Write result message
-			this->tx_messages.push_back({
-				4,
-				static_cast<uint8_t>(fromesp_cmds_t::FILE_DOWNLOAD),
-				static_cast<uint8_t>(file_download_results_t::SUCCESS)
-			});
-		}
-	*/
+	try {
+		download = std::make_unique<Download>();
+		download->drive = drive;
+		download->filename = filename;
+		download->worker = std::thread(&Download::run, download.get(), url);
+	} catch(const std::exception&) {
+		download.reset();
+		sendDownloadResult(file_download_results_t::NETWORK_ERROR, static_cast<int>(file_download_network_error_t::NOT_ENOUGH_RAM));
+	}
 }
 
-void RainbowEsp::cleanupDownload()
+RainbowEsp::file_download_results_t RainbowEsp::writeDownload(Download& request)
 {
-	// disable CURL for now
-	// curl_easy_cleanup(this->curl_handle);
-	// this->curl_handle = nullptr;
+	RainbowFsImage& fs = getFileSystem(request.drive);
+	uint64_t const capacity = request.drive == RainbowFsTarget::EspFlash ? ESP_FLASH_SIZE : SD_CARD_SIZE;
+
+	// The first notification is the end of the accepted HTTP headers.
+	if(!request.opened) {
+		if((request.drive == RainbowFsTarget::SdCard && !isSdCardFilePresent) || fs.HasDirectory(request.filename)) {
+			return file_download_results_t::ERROR_WHILE_OPENING_DESTINATION_FILE;
+		}
+		for(size_t slash = request.filename.find('/', 1); slash != string::npos; slash = request.filename.find('/', slash + 1)) {
+			if(fs.HasFile(request.filename.substr(0, slash))) {
+				return file_download_results_t::ERROR_WHILE_OPENING_DESTINATION_FILE;
+			}
+		}
+
+		RainbowFsFile* file = fs.FindFile(request.filename);
+		if(file) {
+			file->data.clear();
+		} else {
+			fs.files.push_back({ request.filename, {} });
+			if(fs.GetUsedSize() > capacity) {
+				fs.files.pop_back();
+				return file_download_results_t::ERROR_WHILE_OPENING_DESTINATION_FILE;
+			}
+		}
+		request.opened = true;
+	} else {
+		// Other commands may have modified the image since the previous chunk.
+		RainbowFsFile* file = fs.FindFile(request.filename);
+		if(!file || file->data.size() + request.length > 0x7fffffff || fs.GetUsedSize() + request.length > capacity) {
+			return file_download_results_t::NETWORK_ERROR;
+		}
+		file->data.insert(file->data.end(), request.data, request.data + request.length);
+	}
+	markFileSystemDirty(request.drive);
+	return file_download_results_t::SUCCESS;
+}
+
+void RainbowEsp::receiveDownloadResult()
+{
+	if(!download || !download->ready) return;
+
+	Download& request = *download;
+	if(!request.done) {
+		std::lock_guard<std::mutex> lock(request.mutex);
+		try {
+			request.result = writeDownload(request);
+		} catch(const std::bad_alloc&) {
+			request.result = file_download_results_t::NETWORK_ERROR;
+			request.memoryError = true;
+		}
+		request.ready = false;
+		request.processed.notify_one();
+		return;
+	}
+
+	request.worker.join();
+	using NetworkError = file_download_network_error_t;
+	int code = 0;
+	if(request.opened && !saveFileSystem(request.drive, fsPath + (request.drive == RainbowFsTarget::EspFlash ? ".esp.fs" : ".sd.fs"))) {
+		request.result = file_download_results_t::NETWORK_ERROR;
+	}
+	if(request.result == file_download_results_t::NETWORK_ERROR) {
+		code = static_cast<int>(request.memoryError ? NetworkError::NOT_ENOUGH_RAM : NetworkError::STREAM_WRITE_ERROR);
+	} else if(request.result == file_download_results_t::SUCCESS) {
+		if(request.status >= 200 && !request.accepted()) {
+			request.result = file_download_results_t::HTTP_STATUS_NOT_OK;
+			code = static_cast<int>(request.status);
+		} else if(request.error == CURLE_FAILED_INIT || request.error == CURLE_URL_MALFORMAT) {
+			request.result = file_download_results_t::FAILED_TO_CONNECT_TO_URL;
+			code = static_cast<int>(NetworkError::DOWNLOAD_CONNECT_FAILED);
+		} else if(request.error != CURLE_OK || !request.opened) {
+			request.result = file_download_results_t::NETWORK_ERROR;
+			NetworkError error = NetworkError::CONNECTION_FAILED;
+			switch(request.error) {
+				case CURLE_OPERATION_TIMEDOUT: error = NetworkError::READ_TIMEOUT; break;
+				case CURLE_WRITE_ERROR: error = NetworkError::STREAM_WRITE_ERROR; break;
+				case CURLE_OUT_OF_MEMORY: error = NetworkError::NOT_ENOUGH_RAM; break;
+				case CURLE_PARTIAL_FILE:
+				case CURLE_RECV_ERROR: error = NetworkError::CONNECTION_LOST; break;
+				case CURLE_SEND_ERROR: error = NetworkError::SEND_HEADER_FAILED; break;
+				case CURLE_GOT_NOTHING: error = NetworkError::NO_HTTP_SERVER; break;
+				default: break;
+			}
+			code = static_cast<int>(error);
+		} else {
+			code = static_cast<int>(request.status);
+		}
+	}
+	sendDownloadResult(request.result, code);
+	download.reset();
+}
+
+void RainbowEsp::cancelDownload()
+{
+	if(!download) return;
+	{
+		std::lock_guard<std::mutex> lock(download->mutex);
+		download->cancel = true;
+		download->processed.notify_one();
+	}
+	download->worker.join();
+	download.reset();
 }

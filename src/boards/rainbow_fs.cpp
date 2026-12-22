@@ -10,8 +10,6 @@
 namespace
 {
 	constexpr uint8_t ImageVersion = 0;
-	constexpr size_t InternalPathMaxLength = 120;
-	constexpr size_t PathComponentMaxLength = 19;
 	constexpr uint32_t FileDataMaxLength = 0x7fffffff;
 
 	std::string NormalizePathForComparison(std::string path, RainbowFsTarget target)
@@ -82,7 +80,7 @@ namespace
 	bool ReadPath(std::istream& image, std::string& path)
 	{
 		uint8_t length;
-		if(!ReadByte(image, length) || length == 0 || length > InternalPathMaxLength) return false;
+		if(!ReadByte(image, length) || length == 0 || length > MANUAL_MAX_PATH_LENGTH) return false;
 		path.resize(length);
 		image.read(&path[0], static_cast<std::streamsize>(path.size()));
 		return static_cast<bool>(image) && RainbowFs::IsValidPath(path);
@@ -105,7 +103,7 @@ namespace
 
 bool RainbowFs::IsValidPath(const std::string& path)
 {
-	if(path.size() < 2 || path.size() > InternalPathMaxLength || path.front() != '/' || path.back() == '/') return false;
+	if(path.size() < 2 || path.size() > MANUAL_MAX_PATH_LENGTH || path.front() != '/' || path.back() == '/') return false;
 
 	size_t position = 1;
 	while(position < path.size()) {
@@ -122,7 +120,7 @@ bool RainbowFs::IsValidPath(const std::string& path)
 		}
 
 		size_t componentLength = position - componentStart;
-		if(componentLength == 0 || componentLength > PathComponentMaxLength) return false;
+		if(componentLength == 0 || componentLength > MANUAL_MAX_FILENAME_LENGTH) return false;
 		std::string component = path.substr(componentStart, componentLength);
 		if(component == "." || component == ".." || component.back() == '.') return false;
 		if(position < path.size()) position++;
@@ -296,6 +294,11 @@ const RainbowFsFile* RainbowFsImage::FindFile(const std::string& path) const
 		if(NormalizePathForComparison(file.path, target) == NormalizePathForComparison(path, target)) return &file;
 	}
 	return nullptr;
+}
+
+bool RainbowFsImage::HasFile(const std::string& path) const
+{
+	return FindFile(path) != nullptr;
 }
 
 bool RainbowFsImage::HasDirectory(const std::string& path) const

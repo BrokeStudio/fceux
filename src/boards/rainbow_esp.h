@@ -1,6 +1,7 @@
 #pragma once
 #include "rainbow_fs.h"
 
+#include <memory>
 #include <assert.h>
 #include <array>
 #include <atomic>
@@ -55,9 +56,43 @@ enum class FileAccessMode : uint8_t
 
 struct FileConfig
 {
-	bool valid = false;
+	// FILE_CONFIG
+	enum class flags_t : uint8_t
+	{
+		ACCESS_MODE_MASK = 1,
+		ACCESS_MODE_AUTO = 0,
+		ACCESS_MODE_MANUAL = 1,
+		DESTINATION_MASK = 2,
+		DESTINATION_ESP = 0,
+		DESTINATION_SD = 2,
+	};
+
+	uint8_t config = 0;
 	FileAccessMode accessMode = FileAccessMode::Automatic;
 	RainbowFsTarget drive = RainbowFsTarget::EspFlash;
+
+	FileConfig() = default;
+
+	explicit FileConfig(uint8_t value)
+	{
+		parse(value);
+	}
+
+	bool isValid() const
+	{
+		constexpr uint8_t mask =
+			static_cast<uint8_t>(flags_t::ACCESS_MODE_MASK) |
+			static_cast<uint8_t>(flags_t::DESTINATION_MASK);
+		return (config & ~mask) == 0;
+	}
+
+	void parse(uint8_t _config)
+	{
+		config = _config;
+		accessMode = (_config & static_cast<uint8_t>(flags_t::ACCESS_MODE_MASK)) == 0 ? FileAccessMode::Automatic : FileAccessMode::Manual;
+		drive = (_config & static_cast<uint8_t>(flags_t::DESTINATION_MASK)) == 0 ? RainbowFsTarget::EspFlash : RainbowFsTarget::SdCard;
+
+	}
 };
 
 struct WorkingFile
@@ -319,17 +354,6 @@ private:
 		WPA_WPA2_PSK = 8,
 	};
 
-	// FILE_CONFIG
-	enum class file_config_flags_t : uint8_t
-	{
-		ACCESS_MODE_MASK = 1,
-		ACCESS_MODE_AUTO = 0,
-		ACCESS_MODE_MANUAL = 1,
-		DESTINATION_MASK = 2,
-		DESTINATION_ESP = 0,
-		DESTINATION_SD = 2,
-	};
-
 	// FILE_DELETE result codes
 	enum class file_delete_results_t : uint8_t
 	{
@@ -356,23 +380,23 @@ private:
 	};
 
 	// FILE_DOWNLOAD network error codes
-	enum class file_download_network_error_t : uint8_t
+	enum class file_download_network_error_t : int
 	{
-		CONNECTION_FAILED = 255,
-		SEND_HEADER_FAILED = 254,
-		SEND_PAYLOAD_FAILED = 253,
-		NOT_CONNECTED = 252,
-		CONNECTION_LOST = 251,
-		NO_STREAM = 250,
-		NO_HTTP_SERVER = 249,
-		NOT_ENOUGH_RAM = 249,
-		TRANSFER_ENCODING_NOT_SUPPORTED = 247,
-		STREAM_WRITE_ERROR = 246,
-		READ_TIMEOUT = 245,
+		CONNECTION_FAILED = -1,
+		SEND_HEADER_FAILED = -2,
+		SEND_PAYLOAD_FAILED = -3,
+		NOT_CONNECTED = -4,
+		CONNECTION_LOST = -5,
+		NO_STREAM = -6,
+		NO_HTTP_SERVER = -7,
+		NOT_ENOUGH_RAM = -8,
+		TRANSFER_ENCODING_NOT_SUPPORTED = -9,
+		STREAM_WRITE_ERROR = -10,
+		READ_TIMEOUT = -11,
+		DOWNLOAD_CONNECT_FAILED = -100,
 	};
 
 	void processBufferedMessage();
-	FileConfig parseFileConfig(uint8_t config);
 	uint8_t encodeFileConfig(FileAccessMode accessMode, RainbowFsTarget drive) const;
 	RainbowFsImage& getFileSystem(RainbowFsTarget drive);
 	const RainbowFsImage& getFileSystem(RainbowFsTarget drive) const;
@@ -396,7 +420,7 @@ private:
 	void loadFileSystems();
 	void loadFileSystem(RainbowFsTarget drive, uint64_t driveSize, string fsname);
 	void saveFileSystems();
-	void saveFileSystem(RainbowFsTarget drive, string fsname, bool force = false);
+	bool saveFileSystem(RainbowFsTarget drive, string fsname, bool force = false);
 
 	template<class I>
 	void sendUdpDatagramToServer(I begin, I end);
@@ -427,10 +451,13 @@ private:
 	pair<bool, sockaddr> resolve_address(string address, uint16_t port);
 	static deque<uint8_t> read_socket(int& socket, bool connectionOriented);
 
-	void initDownload();
-	//static pair<uint8_t, uint8_t> curle_to_net_error(CURLcode curle);
-	void downloadFile(string const& url, uint8_t path, uint8_t file);
-	void cleanupDownload();
+	struct Download;
+	std::unique_ptr<Download> download;
+	void startDownload(const string& url, RainbowFsTarget drive, const string& filename);
+	file_download_results_t writeDownload(Download& request);
+	void receiveDownloadResult();
+	void cancelDownload();
+	void sendDownloadResult(file_download_results_t result, int code = 0);
 
 	deque<uint8_t> rx_buffer;
 	deque<uint8_t> tx_buffer;
@@ -462,7 +489,7 @@ private:
 	ping_result_status_t ping_status = ping_result_status_t::IDLE;
 	PingMode ping_mode = PingMode::Normal;
 	PingResult pending_ping;
-	std::atomic<bool> ping_ready{ false };
+	std::atomic<bool> ping_ready { false };
 	std::thread ping_thread;
 	std::promise<void> ping_cancel;
 
@@ -472,7 +499,7 @@ private:
 	int tcp_socket = -1;
 
 	bool msg_first_byte = true;
-	uint8_t msg_length = 0;
+	uint16_t msg_length = 0;
 	uint8_t last_byte_read = 0;
 
 	//CURL* curl_handle = nullptr;
