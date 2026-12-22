@@ -2058,6 +2058,7 @@ static void RainbowClose(void)
 
 static void StateRestore(int version)
 {
+	if (esp) esp->onStateRestore();
 	Sync();
 	UpdateIRQLine();
 }

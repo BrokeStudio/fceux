@@ -120,6 +120,7 @@ public:
 
 	void rx(uint8_t v);
 	uint8_t tx();
+	void onStateRestore();
 
 	bool getDataReadyIO();
 
@@ -497,6 +498,8 @@ private:
 	sockaddr server_addr;
 
 	int tcp_socket = -1;
+	struct SecureConnection;
+	std::unique_ptr<SecureConnection> secureConnection;
 
 	bool msg_first_byte = true;
 	uint16_t msg_length = 0;

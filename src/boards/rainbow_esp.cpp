@@ -128,6 +128,17 @@ namespace
 		}
 	}
 
+	bool InitializeCurl()
+	{
+		struct CurlLibrary
+		{
+			CURLcode status = curl_global_init(CURL_GLOBAL_DEFAULT);
+			~CurlLibrary() { if(status == CURLE_OK) curl_global_cleanup(); }
+		};
+		static const CurlLibrary library;
+		return library.status == CURLE_OK;
+	}
+
 	struct DirectoryItem
 	{
 		string name;
@@ -179,6 +190,87 @@ const RainbowFsFile* RainbowEsp::GetWorkingFile() const
 {
 	return working_file.active ? getFileSystem(working_file.drive).FindFile(working_file.path) : nullptr;
 }
+
+struct RainbowEsp::SecureConnection
+{
+	CURL* client = curl_easy_init();
+	CURLM* multi = curl_multi_init();
+	bool connected = false;
+	deque<vector<uint8_t>> pending;
+	size_t offset = 0;
+
+	~SecureConnection()
+	{
+		if(multi && client) curl_multi_remove_handle(multi, client);
+		if(client) curl_easy_cleanup(client);
+		if(multi) curl_multi_cleanup(multi);
+	}
+
+	bool start(const string& host, uint16_t port)
+	{
+		// SERVER_SET_SETTINGS supplies a hostname, never a URL or credentials.
+		if(!client || !multi || !port || host.empty() ||
+			host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") != string::npos) {
+			return false;
+		}
+
+		// Use HTTPS only for TLS setup. The game owns the byte stream after the handshake.
+		string url = "https://" + host + ":" + std::to_string(port);
+		return curl_easy_setopt(client, CURLOPT_URL, url.c_str()) == CURLE_OK &&
+			curl_easy_setopt(client, CURLOPT_PROXY, "") == CURLE_OK &&
+			curl_easy_setopt(client, CURLOPT_CONNECT_ONLY, 1L) == CURLE_OK &&
+			curl_easy_setopt(client, CURLOPT_SSL_ENABLE_ALPN, 0L) == CURLE_OK &&
+			curl_easy_setopt(client, CURLOPT_NOSIGNAL, 1L) == CURLE_OK &&
+			curl_easy_setopt(client, CURLOPT_CONNECTTIMEOUT, 15L) == CURLE_OK &&
+			curl_multi_add_handle(multi, client) == CURLM_OK;
+	}
+
+	bool poll(deque<deque<uint8_t>>& messages)
+	{
+		if(!connected) {
+			int running = 0;
+			if(curl_multi_perform(multi, &running) != CURLM_OK) return false;
+			if(running) return true;
+
+			int remaining = 0;
+			CURLMsg* result = curl_multi_info_read(multi, &remaining);
+			if(!result || result->msg != CURLMSG_DONE || result->data.result != CURLE_OK) {
+				UDBG("[Rainbow] TLS connection failed");
+				return false;
+			}
+			// CONNECT_ONLY requires the easy handle to stay attached until disconnect.
+			connected = true;
+		}
+
+		if(!pending.empty()) {
+			const auto& data = pending.front();
+			size_t sent = 0;
+			CURLcode result = curl_easy_send(client, data.data() + offset, data.size() - offset, &sent);
+			if(result == CURLE_OK) {
+				offset += sent;
+				if(offset == data.size()) {
+					pending.pop_front();
+					offset = 0;
+				}
+			} else if(result != CURLE_AGAIN) {
+				return false;
+			}
+		}
+
+		// Let TCP apply backpressure while the game drains queued messages.
+		if(messages.size() >= 256) return true;
+		uint8_t data[254];
+		size_t received = 0;
+		CURLcode result = curl_easy_recv(client, data, sizeof(data), &received);
+		if(result == CURLE_AGAIN) return true;
+		if(result != CURLE_OK || !received) return false;
+
+		deque<uint8_t> message { static_cast<uint8_t>(received + 1), static_cast<uint8_t>(fromesp_cmds_t::MESSAGE_FROM_SERVER) };
+		message.insert(message.end(), data, data + received);
+		messages.push_back(std::move(message));
+		return true;
+	}
+};
 
 struct RainbowEsp::Download
 {
@@ -881,8 +973,7 @@ void RainbowEsp::processBufferedMessage()
 					status = (this->tcp_socket != -1); // Considere server connection ok if we created a socket
 					break;
 				case server_protocol_t::TCP_SECURED:
-					//TODO
-					status = 0;
+					status = secureConnection && secureConnection->connected;
 					break;
 				case server_protocol_t::UDP:
 				case server_protocol_t::UDP_POOL:
@@ -929,9 +1020,8 @@ void RainbowEsp::processBufferedMessage()
 				if(requested_protocol > server_protocol_t::UDP_POOL) {
 					UDBG("[Rainbow] SERVER_SET_PROTOCOL: unknown protocol (" + std::to_string(static_cast<unsigned int>(requested_protocol)) + ")");
 				} else {
-					if(requested_protocol == server_protocol_t::TCP_SECURED) {
-						UDBG("[Rainbow] SERVER_SET_PROTOCOL: protocol TCP_SECURED not supported, falling back to TCP");
-						requested_protocol = server_protocol_t::TCP;
+					if(requested_protocol != active_protocol && (secureConnection || requested_protocol == server_protocol_t::TCP_SECURED)) {
+						closeConnection();
 					}
 					this->active_protocol = requested_protocol;
 				}
@@ -1064,7 +1154,14 @@ void RainbowEsp::processBufferedMessage()
 					this->sendTcpDataToServer(payload_begin, payload_end);
 					break;
 				case server_protocol_t::TCP_SECURED:
-					UDBG("[Rainbow] ESP protocol TCP_SECURED not implemented");
+					if(secureConnection && payload_size) {
+						// Bound queued writes during connection setup or backpressure.
+						if(secureConnection->pending.size() >= 256) {
+							closeConnection();
+						} else {
+							secureConnection->pending.emplace_back(payload_begin, payload_end);
+						}
+					}
 					break;
 				case server_protocol_t::UDP:
 					this->sendUdpDatagramToServer(payload_begin, payload_end);
@@ -2381,6 +2478,10 @@ deque<uint8_t> RainbowEsp::read_socket(int& socket, bool isPersistentConnection)
 
 void RainbowEsp::receiveDataFromServer()
 {
+	if(secureConnection && !secureConnection->poll(tx_messages)) {
+		secureConnection.reset();
+	}
+
 	// TCP
 	if(this->tcp_socket != -1) {
 		deque<uint8_t> message = read_socket(this->tcp_socket, true);
@@ -2398,8 +2499,16 @@ void RainbowEsp::receiveDataFromServer()
 	}
 }
 
+void RainbowEsp::onStateRestore()
+{
+	// A TLS session cannot be reused across a state load.
+	if(secureConnection) closeConnection();
+}
+
 void RainbowEsp::closeConnection()
 {
+	secureConnection.reset();
+
 	// Close TCP socket
 	CloseSocket(this->tcp_socket);
 
@@ -2433,8 +2542,11 @@ void RainbowEsp::openConnection()
 			this->tcp_socket = -1;
 		}
 	} else if(this->active_protocol == server_protocol_t::TCP_SECURED) {
-		// TODO
-		UDBG("[Rainbow] TCP_SECURED not yet implemented");
+		if(!InitializeCurl()) return;
+		secureConnection = std::make_unique<SecureConnection>();
+		if(!secureConnection->start(server_settings_address, server_settings_port)) {
+			secureConnection.reset();
+		}
 	} else if(this->active_protocol == server_protocol_t::UDP || this->active_protocol == server_protocol_t::UDP_POOL) {
 
 		if(this->active_protocol == server_protocol_t::UDP) {
@@ -2668,7 +2780,7 @@ void RainbowEsp::sendDownloadResult(file_download_results_t result, int code)
 
 void RainbowEsp::startDownload(const string& url, RainbowFsTarget drive, const string& filename)
 {
-	if(download || (url.compare(0, 8, "https://") == 0 && active_protocol == server_protocol_t::TCP_SECURED && tcp_socket != -1)) {
+	if(download || (url.compare(0, 8, "https://") == 0 && secureConnection)) {
 		sendDownloadResult(file_download_results_t::TCP_CONNECTION_ACTIVE);
 		return;
 	}
@@ -2677,13 +2789,7 @@ void RainbowEsp::startDownload(const string& url, RainbowFsTarget drive, const s
 		return;
 	}
 
-	struct CurlLibrary
-	{
-		CURLcode status = curl_global_init(CURL_GLOBAL_DEFAULT);
-		~CurlLibrary() { if(status == CURLE_OK) curl_global_cleanup(); }
-	};
-	static const CurlLibrary library;
-	if(library.status != CURLE_OK) {
+	if(!InitializeCurl()) {
 		sendDownloadResult(file_download_results_t::FAILED_TO_CONNECT_TO_URL, static_cast<int>(file_download_network_error_t::DOWNLOAD_CONNECT_FAILED));
 		return;
 	}
