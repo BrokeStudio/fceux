@@ -1515,6 +1515,7 @@ xcopy /y /d "$(ProjectDir)\..\src\drivers\win\7z_64.dll" "$(OutDir)"</Command>
     <VcpkgEnableManifest>true</VcpkgEnableManifest>
     <VcpkgTriplet Condition="'$(Platform)' == 'Win32'">x86-fceux</VcpkgTriplet>
     <VcpkgTriplet Condition="'$(Platform)' == 'x64'">x64-fceux</VcpkgTriplet>
+    <VcpkgInstalledDir>$(MSBuildProjectDirectory)\..\vcpkg\vcpkg_installed\$(VcpkgTriplet)\</VcpkgInstalledDir>
     <VcpkgConfiguration>Release</VcpkgConfiguration>
     <VcpkgConfiguration Condition="'$(Configuration)' == 'Debug'">Debug</VcpkgConfiguration>
     <VcpkgAutoLink>false</VcpkgAutoLink>
