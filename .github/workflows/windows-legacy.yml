@@ -72,6 +72,12 @@ jobs:
         with:
           msbuild-architecture: x64
 
+      - name: Fetch vcpkg baseline
+        shell: pwsh
+        run: |
+          $baseline = (Get-Content vc/vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+          git -C "$env:VCPKG_INSTALLATION_ROOT" fetch origin $baseline
+
       - name: Build and package
         shell: cmd
         run: call pipelines\${{ matrix.script }}
