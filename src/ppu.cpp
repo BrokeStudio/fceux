@@ -714,7 +714,7 @@ void (*FFCEUX_PPUWrite)(uint32 A, uint8 V) = 0;
 #define CALL_PPUWRITE(A, V) (FFCEUX_PPUWrite ? FFCEUX_PPUWrite(A, V) : FFCEUX_PPUWrite_Default(A, V))
 
 //whether to use the new ppu
-int newppu = 1;
+int newppu = 0;
 
 void ppu_getScroll(int &xpos, int &ypos) {
 	if (newppu) {
