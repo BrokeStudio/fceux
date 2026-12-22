@@ -462,7 +462,10 @@ private:
 
 	deque<uint8_t> rx_buffer;
 	deque<uint8_t> tx_buffer;
+	static constexpr size_t TX_BUF_SIZE = 8;
+	static constexpr size_t RX_BUF_SIZE = 8;
 	deque<deque<uint8_t>> tx_messages;
+	void pushTxMessage(deque<uint8_t> message);
 
 	bool isEspFlashFilePresent = false;
 	bool isSdCardFilePresent = false;

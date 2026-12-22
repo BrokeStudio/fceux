@@ -225,7 +225,7 @@ struct RainbowEsp::SecureConnection
 			curl_multi_add_handle(multi, client) == CURLM_OK;
 	}
 
-	bool poll(deque<deque<uint8_t>>& messages)
+	bool poll(RainbowEsp& esp)
 	{
 		if(!connected) {
 			int running = 0;
@@ -257,8 +257,6 @@ struct RainbowEsp::SecureConnection
 			}
 		}
 
-		// Let TCP apply backpressure while the game drains queued messages.
-		if(messages.size() >= 256) return true;
 		uint8_t data[254];
 		size_t received = 0;
 		CURLcode result = curl_easy_recv(client, data, sizeof(data), &received);
@@ -267,7 +265,7 @@ struct RainbowEsp::SecureConnection
 
 		deque<uint8_t> message { static_cast<uint8_t>(received + 1), static_cast<uint8_t>(fromesp_cmds_t::MESSAGE_FROM_SERVER) };
 		message.insert(message.end(), data, data + received);
-		messages.push_back(std::move(message));
+		esp.pushTxMessage(std::move(message));
 		return true;
 	}
 };
@@ -463,6 +461,14 @@ void RainbowEsp::rx(uint8_t v)
 	}
 }
 
+void RainbowEsp::pushTxMessage(deque<uint8_t> message)
+{
+	// Like the firmware ring buffer, discard the newest message when full.
+	if(tx_messages.size() < TX_BUF_SIZE) {
+		tx_messages.push_back(std::move(message));
+	}
+}
+
 uint8_t RainbowEsp::tx()
 {
 	// Refresh buffer from network
@@ -512,7 +518,7 @@ void RainbowEsp::processBufferedMessage()
 
 		case toesp_cmds_t::ESP_GET_STATUS:
 			UDBG("[Rainbow] ESP received command ESP_GET_STATUS");
-			this->tx_messages.push_back({
+			pushTxMessage({
 				2,
 				static_cast<uint8_t>(fromesp_cmds_t::READY),
 				static_cast<uint8_t>(isSdCardFilePresent ? 1 : 0)
@@ -520,7 +526,7 @@ void RainbowEsp::processBufferedMessage()
 			break;
 		case toesp_cmds_t::DEBUG_GET_LEVEL:
 			UDBG("[Rainbow] ESP received command DEBUG_GET_LEVEL");
-			this->tx_messages.push_back({
+			pushTxMessage({
 				2,
 				static_cast<uint8_t>(fromesp_cmds_t::DEBUG_LEVEL),
 				static_cast<uint8_t>(this->debug_config)
@@ -582,13 +588,13 @@ void RainbowEsp::processBufferedMessage()
 			break;
 		case toesp_cmds_t::ESP_GET_FIRMWARE_VERSION:
 			UDBG("[Rainbow] ESP received command ESP_GET_FIRMWARE_VERSION");
-			this->tx_messages.push_back({ 19, static_cast<uint8_t>(fromesp_cmds_t::ESP_FIRMWARE_VERSION), 17, 'E', 'M', 'U', 'L', 'A', 'T', 'O', 'R', '_', 'F', 'I', 'R', 'M', 'W', 'A', 'R', 'E' });
+			pushTxMessage({ 19, static_cast<uint8_t>(fromesp_cmds_t::ESP_FIRMWARE_VERSION), 17, 'E', 'M', 'U', 'L', 'A', 'T', 'O', 'R', '_', 'F', 'I', 'R', 'M', 'W', 'A', 'R', 'E' });
 			break;
 
 		case toesp_cmds_t::ESP_FACTORY_RESET:
 			UDBG("[Rainbow] ESP received command ESP_FACTORY_SETTINGS");
 			UDBG("[Rainbow] ESP_FACTORY_SETTINGS has no use here");
-			this->tx_messages.push_back({ 2,static_cast<uint8_t>(fromesp_cmds_t::ESP_FACTORY_RESET),static_cast<uint8_t>(esp_factory_reset_t::ERROR_WHILE_SAVING_CONFIG) });
+			pushTxMessage({ 2,static_cast<uint8_t>(fromesp_cmds_t::ESP_FACTORY_RESET),static_cast<uint8_t>(esp_factory_reset_t::ERROR_WHILE_SAVING_CONFIG) });
 			break;
 
 		case toesp_cmds_t::ESP_RESTART:
@@ -600,7 +606,7 @@ void RainbowEsp::processBufferedMessage()
 
 		case toesp_cmds_t::WIFI_GET_STATUS:
 			UDBG("[Rainbow] ESP received command WIFI_GET_STATUS");
-			this->tx_messages.push_back({ 4, static_cast<uint8_t>(fromesp_cmds_t::WIFI_STATUS), 2, 0, 3 }); // Simple answer, wifi is ok
+			pushTxMessage({ 4, static_cast<uint8_t>(fromesp_cmds_t::WIFI_STATUS), 2, 0, 3 }); // Simple answer, wifi is ok
 			break;
 
 		case toesp_cmds_t::WIFI_GET_SSID:
@@ -614,9 +620,9 @@ void RainbowEsp::processBufferedMessage()
 			}
 
 			if(networkConnected) {
-				this->tx_messages.push_back({ 15, static_cast<uint8_t>(fromesp_cmds_t::SSID), 13, 'E', 'M', 'U', 'L', 'A', 'T', 'O', 'R', '_', 'S', 'S', 'I', 'D' });
+				pushTxMessage({ 15, static_cast<uint8_t>(fromesp_cmds_t::SSID), 13, 'E', 'M', 'U', 'L', 'A', 'T', 'O', 'R', '_', 'S', 'S', 'I', 'D' });
 			} else {
-				this->tx_messages.push_back({ 1, static_cast<uint8_t>(fromesp_cmds_t::SSID) });
+				pushTxMessage({ 1, static_cast<uint8_t>(fromesp_cmds_t::SSID) });
 			}
 			break;
 		}
@@ -627,7 +633,7 @@ void RainbowEsp::processBufferedMessage()
 			UDBG("[Rainbow] ESP received command WIFI_GET_IP_ADDRESS");
 
 			if(message_size > 2) {
-				this->tx_messages.push_back({
+				pushTxMessage({
 					1,
 					static_cast<uint8_t>(fromesp_cmds_t::IP_ADDRESS)
 				});
@@ -635,7 +641,7 @@ void RainbowEsp::processBufferedMessage()
 			}
 
 			if((this->wifi_config & static_cast<uint8_t>(wifi_config_flags_t::WIFI_STATION_ENABLE)) != static_cast<uint8_t>(wifi_config_flags_t::WIFI_STATION_ENABLE)) {
-				this->tx_messages.push_back({
+				pushTxMessage({
 					1,
 					static_cast<uint8_t>(fromesp_cmds_t::IP_ADDRESS)
 				});
@@ -658,10 +664,10 @@ void RainbowEsp::processBufferedMessage()
 				UDBG("[Rainbow] WIFI_GET_IP_ADDRESS: Error while retreiving ip address, sending fake one 192.168.1.1");
 				if(format == 0) {
 					// string format
-					this->tx_messages.push_back({ 13, static_cast<uint8_t>(fromesp_cmds_t::IP_ADDRESS), 11, '1', '9', '2', '.', '1', '6', '8', '.', '1', '.', '1' });
+					pushTxMessage({ 13, static_cast<uint8_t>(fromesp_cmds_t::IP_ADDRESS), 11, '1', '9', '2', '.', '1', '6', '8', '.', '1', '.', '1' });
 				} else if(format == 1) {
 					// bytes format
-					this->tx_messages.push_back({ 5, static_cast<uint8_t>(fromesp_cmds_t::IP_ADDRESS), 192,168,1,1 });
+					pushTxMessage({ 5, static_cast<uint8_t>(fromesp_cmds_t::IP_ADDRESS), 192,168,1,1 });
 				}
 				break;
 			}
@@ -684,7 +690,7 @@ void RainbowEsp::processBufferedMessage()
 					static_cast<uint8_t>(len)
 				});
 				message.insert(message.end(), ipAddr, ipAddr + len);
-				this->tx_messages.push_back(std::move(message));
+				pushTxMessage(std::move(message));
 			} else if(format == 1) {
 				// bytes format
 				deque<uint8_t> message({
@@ -694,7 +700,7 @@ void RainbowEsp::processBufferedMessage()
 				for(size_t i = 0; i < 4; i++) {
 					message.push_back(static_cast<uint8_t>(ipAddr[i + 2]));
 				}
-				this->tx_messages.push_back(std::move(message));
+				pushTxMessage(std::move(message));
 			}
 			break;
 		}
@@ -717,9 +723,9 @@ void RainbowEsp::processBufferedMessage()
 			if(!res) {
 				UDBG("[Rainbow] WIFI_GET_MAC_ADDRESS: Error while retreiving mac address, sending fake one FF:FF:FF:FF:FF:FF");
 				if(format == 0) {
-					this->tx_messages.push_back({ 19, static_cast<uint8_t>(fromesp_cmds_t::MAC_ADDRESS), 17, 'F', 'F', ':', 'F', 'F', ':', 'F', 'F', ':', 'F', 'F', ':', 'F', 'F', ':', 'F', 'F' });
+					pushTxMessage({ 19, static_cast<uint8_t>(fromesp_cmds_t::MAC_ADDRESS), 17, 'F', 'F', ':', 'F', 'F', ':', 'F', 'F', ':', 'F', 'F', ':', 'F', 'F', ':', 'F', 'F' });
 				} else {
-					this->tx_messages.push_back({ 7, static_cast<uint8_t>(fromesp_cmds_t::MAC_ADDRESS), 255, 255, 255, 255, 255, 255 });
+					pushTxMessage({ 7, static_cast<uint8_t>(fromesp_cmds_t::MAC_ADDRESS), 255, 255, 255, 255, 255, 255 });
 				}
 				break;
 			}
@@ -743,7 +749,7 @@ void RainbowEsp::processBufferedMessage()
 					17
 				});
 				message.insert(message.end(), macAddr, macAddr + 17);
-				this->tx_messages.push_back(std::move(message));
+				pushTxMessage(std::move(message));
 			} else if(format == 1) {
 				// bytes format
 				deque<uint8_t> message({
@@ -753,13 +759,13 @@ void RainbowEsp::processBufferedMessage()
 				for(size_t i = 0; i < 6; i++) {
 					message.push_back(static_cast<uint8_t>(macAddr[i]));
 				}
-				this->tx_messages.push_back(std::move(message));
+				pushTxMessage(std::move(message));
 			}
 			break;
 		}
 		case toesp_cmds_t::WIFI_GET_CONFIG:
 			UDBG("[Rainbow] ESP received command WIFI_GET_CONFIG");
-			this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::WIFI_CONFIG), this->wifi_config });
+			pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::WIFI_CONFIG), this->wifi_config });
 			break;
 		case toesp_cmds_t::WIFI_SET_CONFIG:
 			UDBG("[Rainbow] ESP received command WIFI_SET_CONFIG");
@@ -789,7 +795,7 @@ void RainbowEsp::processBufferedMessage()
 					status = startPing(host, count, PingMode::Normal);
 				}
 			}
-			tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::PING_STATUS), static_cast<uint8_t>(status) });
+			pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::PING_STATUS), static_cast<uint8_t>(status) });
 			break;
 		}
 		case toesp_cmds_t::PING_GET_RESULT:
@@ -798,9 +804,9 @@ void RainbowEsp::processBufferedMessage()
 			auto status = message_size == 1 ? ping_status : ping_result_status_t::MALFORMED;
 			auto id = static_cast<uint8_t>(fromesp_cmds_t::PING_RESULT);
 			if(status == ping_result_status_t::DONE) {
-				tx_messages.push_back({ 6, id, static_cast<uint8_t>(status), ping_min, ping_max, ping_avg, ping_lost });
+				pushTxMessage({ 6, id, static_cast<uint8_t>(status), ping_min, ping_max, ping_avg, ping_lost });
 			} else {
-				tx_messages.push_back({ 2, id, static_cast<uint8_t>(status) });
+				pushTxMessage({ 2, id, static_cast<uint8_t>(status) });
 			}
 			break;
 		}
@@ -811,9 +817,9 @@ void RainbowEsp::processBufferedMessage()
 		case toesp_cmds_t::AP_GET_SSID:
 			UDBG("[Rainbow] ESP received command AP_GET_SSID");
 			if((this->wifi_config & static_cast<uint8_t>(wifi_config_flags_t::ACCESS_POINT_ENABLE)) == static_cast<uint8_t>(wifi_config_flags_t::ACCESS_POINT_ENABLE)) {
-				this->tx_messages.push_back({ 18, static_cast<uint8_t>(fromesp_cmds_t::SSID), 16, 'E', 'M', 'U', 'L', 'A', 'T', 'O', 'R', '_', 'A', 'P', '_', 'S', 'S', 'I', 'D' });
+				pushTxMessage({ 18, static_cast<uint8_t>(fromesp_cmds_t::SSID), 16, 'E', 'M', 'U', 'L', 'A', 'T', 'O', 'R', '_', 'A', 'P', '_', 'S', 'S', 'I', 'D' });
 			} else {
-				this->tx_messages.push_back({ 1, static_cast<uint8_t>(fromesp_cmds_t::SSID) });
+				pushTxMessage({ 1, static_cast<uint8_t>(fromesp_cmds_t::SSID) });
 			}
 			break;
 
@@ -822,7 +828,7 @@ void RainbowEsp::processBufferedMessage()
 		{
 			UDBG("[Rainbow] ESP received command AP_GET_IP_ADDRESS");
 			if((this->wifi_config & static_cast<uint8_t>(wifi_config_flags_t::ACCESS_POINT_ENABLE)) != static_cast<uint8_t>(wifi_config_flags_t::ACCESS_POINT_ENABLE)) {
-				this->tx_messages.push_back({
+				pushTxMessage({
 					1,
 					static_cast<uint8_t>(fromesp_cmds_t::IP_ADDRESS)
 				});
@@ -844,9 +850,9 @@ void RainbowEsp::processBufferedMessage()
 			if(!res) {
 				UDBG("[Rainbow] AP_GET_IP_ADDRESS: Error while retreiving ip address, sending fake one 127.0.0.1");
 				if(format == 0) {
-					this->tx_messages.push_back({ 11, static_cast<uint8_t>(fromesp_cmds_t::IP_ADDRESS), 9, '1', '2', '7', '.', '0', '.', '0', '.', '1' });
+					pushTxMessage({ 11, static_cast<uint8_t>(fromesp_cmds_t::IP_ADDRESS), 9, '1', '2', '7', '.', '0', '.', '0', '.', '1' });
 				} else {
-					this->tx_messages.push_back({ 5, static_cast<uint8_t>(fromesp_cmds_t::IP_ADDRESS), 127, 0, 0, 1 });
+					pushTxMessage({ 5, static_cast<uint8_t>(fromesp_cmds_t::IP_ADDRESS), 127, 0, 0, 1 });
 				}
 				break;
 			}
@@ -869,7 +875,7 @@ void RainbowEsp::processBufferedMessage()
 					static_cast<uint8_t>(len)
 				});
 				message.insert(message.end(), ipAddr, ipAddr + len);
-				this->tx_messages.push_back(std::move(message));
+				pushTxMessage(std::move(message));
 			} else if(format == 1) {
 				// bytes format
 				deque<uint8_t> message({
@@ -879,7 +885,7 @@ void RainbowEsp::processBufferedMessage()
 				for(size_t i = 0; i < 4; i++) {
 					message.push_back(static_cast<uint8_t>(ipAddr[i + 2]));
 				}
-				this->tx_messages.push_back(std::move(message));
+				pushTxMessage(std::move(message));
 			}
 			break;
 		}
@@ -888,7 +894,7 @@ void RainbowEsp::processBufferedMessage()
 
 		case toesp_cmds_t::RND_GET_BYTE:
 			UDBG("[Rainbow] ESP received command RND_GET_BYTE");
-			this->tx_messages.push_back({
+			pushTxMessage({
 				2,
 				static_cast<uint8_t>(fromesp_cmds_t::RND_BYTE),
 				static_cast<uint8_t>(rand() % 256)
@@ -898,7 +904,7 @@ void RainbowEsp::processBufferedMessage()
 		{
 			UDBG("[Rainbow] ESP received command RND_GET_BYTE_RANGE");
 			if(message_size != 3) {
-				this->tx_messages.push_back({
+				pushTxMessage({
 					2,
 					static_cast<uint8_t>(fromesp_cmds_t::RND_BYTE),
 					0
@@ -913,7 +919,7 @@ void RainbowEsp::processBufferedMessage()
 				max_value = old_min_value;
 			}
 			int const range = max_value - min_value + 1;
-			this->tx_messages.push_back({
+			pushTxMessage({
 				2,
 				static_cast<uint8_t>(fromesp_cmds_t::RND_BYTE),
 				static_cast<uint8_t>(min_value + (rand() % range))
@@ -922,7 +928,7 @@ void RainbowEsp::processBufferedMessage()
 		}
 		case toesp_cmds_t::RND_GET_WORD:
 			UDBG("[Rainbow] ESP received command RND_GET_WORD");
-			this->tx_messages.push_back({
+			pushTxMessage({
 				3,
 				static_cast<uint8_t>(fromesp_cmds_t::RND_WORD),
 				static_cast<uint8_t>(rand() % 256),
@@ -933,7 +939,7 @@ void RainbowEsp::processBufferedMessage()
 		{
 			UDBG("[Rainbow] ESP received command RND_GET_WORD_RANGE");
 			if(message_size != 5) {
-				this->tx_messages.push_back({
+				pushTxMessage({
 					3,
 					static_cast<uint8_t>(fromesp_cmds_t::RND_WORD),
 					0,
@@ -952,7 +958,7 @@ void RainbowEsp::processBufferedMessage()
 			// rand() may only provide 15 bits (RAND_MAX == 32767 on Windows), so use two calls to build a full 16-bit value.
 			int const random_word = ((rand() % 256) << 8) + (rand() % 256);
 			int const rand_value = min_value + (random_word % range);
-			this->tx_messages.push_back({
+			pushTxMessage({
 				3,
 				static_cast<uint8_t>(fromesp_cmds_t::RND_WORD),
 				static_cast<uint8_t>(rand_value >> 8),
@@ -983,7 +989,7 @@ void RainbowEsp::processBufferedMessage()
 					status = 0; // Unknown active protocol, connection certainly broken
 			}
 
-			this->tx_messages.push_back({
+			pushTxMessage({
 				2,
 				static_cast<uint8_t>(fromesp_cmds_t::SERVER_STATUS),
 				status
@@ -998,7 +1004,7 @@ void RainbowEsp::processBufferedMessage()
 			}
 			auto status = startPing(server_settings_address, message_size == 2 ? rx_buffer[2] : 0, PingMode::Legacy);
 			if(status == ping_start_status_t::BAD_HOST || status == ping_start_status_t::START_FAILED) {
-				tx_messages.push_back({ 1, static_cast<uint8_t>(fromesp_cmds_t::SERVER_PING) });
+				pushTxMessage({ 1, static_cast<uint8_t>(fromesp_cmds_t::SERVER_PING) });
 			}
 			break;
 		}
@@ -1009,7 +1015,7 @@ void RainbowEsp::processBufferedMessage()
 			if(message_size <= 2) {
 				status = startPing(server_settings_address, message_size == 2 ? rx_buffer[2] : 0, PingMode::Normal);
 			}
-			tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::PING_STATUS), static_cast<uint8_t>(status) });
+			pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::PING_STATUS), static_cast<uint8_t>(status) });
 			break;
 		}
 		case toesp_cmds_t::SERVER_SET_PROTOCOL:
@@ -1032,7 +1038,7 @@ void RainbowEsp::processBufferedMessage()
 		{
 			UDBG("[Rainbow] ESP received command SERVER_GET_SETTINGS");
 			if(this->server_settings_address.empty() && this->server_settings_port == 0) {
-				this->tx_messages.push_back({
+				pushTxMessage({
 					1,
 					static_cast<uint8_t>(fromesp_cmds_t::SERVER_SETTINGS)
 				});
@@ -1045,7 +1051,7 @@ void RainbowEsp::processBufferedMessage()
 					static_cast<uint8_t>(this->server_settings_address.size())
 				});
 				message.insert(message.end(), this->server_settings_address.begin(), this->server_settings_address.end());
-				this->tx_messages.push_back(std::move(message));
+				pushTxMessage(std::move(message));
 			}
 			break;
 		}
@@ -1076,7 +1082,7 @@ void RainbowEsp::processBufferedMessage()
 		{
 			UDBG("[Rainbow] ESP received command SERVER_GET_SAVED_SETTINGS");
 			if(this->default_server_settings_address.empty() && this->default_server_settings_port == 0) {
-				this->tx_messages.push_back({
+				pushTxMessage({
 					1,
 					static_cast<uint8_t>(fromesp_cmds_t::SERVER_SETTINGS)
 				});
@@ -1089,7 +1095,7 @@ void RainbowEsp::processBufferedMessage()
 					static_cast<uint8_t>(this->default_server_settings_address.size())
 				});
 				message.insert(message.end(), this->default_server_settings_address.begin(), this->default_server_settings_address.end());
-				this->tx_messages.push_back(std::move(message));
+				pushTxMessage(std::move(message));
 			}
 			break;
 		}
@@ -1154,13 +1160,8 @@ void RainbowEsp::processBufferedMessage()
 					this->sendTcpDataToServer(payload_begin, payload_end);
 					break;
 				case server_protocol_t::TCP_SECURED:
-					if(secureConnection && payload_size) {
-						// Bound queued writes during connection setup or backpressure.
-						if(secureConnection->pending.size() >= 256) {
-							closeConnection();
-						} else {
-							secureConnection->pending.emplace_back(payload_begin, payload_end);
-						}
+					if(secureConnection && payload_size && secureConnection->pending.size() < RX_BUF_SIZE) {
+						secureConnection->pending.emplace_back(payload_begin, payload_end);
 					}
 					break;
 				case server_protocol_t::UDP:
@@ -1271,7 +1272,7 @@ void RainbowEsp::processBufferedMessage()
 
 			// The emulated list is always ready. Like the firmware, an asynchronous scan does not send an immediate response.
 			if(!async) {
-				this->tx_messages.push_back({
+				pushTxMessage({
 					2,
 					static_cast<uint8_t>(fromesp_cmds_t::NETWORK_SCAN_RESULT),
 					NUM_FAKE_NETWORKS
@@ -1281,7 +1282,7 @@ void RainbowEsp::processBufferedMessage()
 		}
 		case toesp_cmds_t::NETWORK_GET_SCAN_RESULT:
 			UDBG("[Rainbow] ESP received command NETWORK_GET_SCAN_RESULT");
-			this->tx_messages.push_back({
+			pushTxMessage({
 				2,
 				static_cast<uint8_t>(fromesp_cmds_t::NETWORK_SCAN_RESULT),
 				NUM_FAKE_NETWORKS
@@ -1292,13 +1293,13 @@ void RainbowEsp::processBufferedMessage()
 			if(message_size == 2) {
 				uint8_t const networkItem = this->rx_buffer.at(2);
 				if(networkItem >= NUM_FAKE_NETWORKS) {
-					this->tx_messages.push_back({
+					pushTxMessage({
 						1,
 						static_cast<uint8_t>(fromesp_cmds_t::NETWORK_SCANNED_DETAILS)
 					});
 					break;
 				}
-				this->tx_messages.push_back({
+				pushTxMessage({
 					24,
 					static_cast<uint8_t>(fromesp_cmds_t::NETWORK_SCANNED_DETAILS),
 					4, // encryption type
@@ -1313,7 +1314,7 @@ void RainbowEsp::processBufferedMessage()
 		case toesp_cmds_t::NETWORK_GET_REGISTERED:
 			UDBG("[Rainbow] ESP received command NETWORK_GET_REGISTERED");
 			if(message_size == 1) {
-				this->tx_messages.push_back({
+				pushTxMessage({
 					NUM_NETWORKS + 1,
 					static_cast<uint8_t>(fromesp_cmds_t::NETWORK_REGISTERED),
 					static_cast<uint8_t>((this->networks[0].ssid != "") ? 1 : 0),
@@ -1325,7 +1326,7 @@ void RainbowEsp::processBufferedMessage()
 		case toesp_cmds_t::NETWORK_GET_REGISTERED_DETAILS:
 			UDBG("[Rainbow] ESP received command NETWORK_GET_REGISTERED_DETAILS");
 			if(message_size != 2) {
-				this->tx_messages.push_back({
+				pushTxMessage({
 					1,
 					static_cast<uint8_t>(fromesp_cmds_t::NETWORK_REGISTERED_DETAILS)
 				});
@@ -1334,7 +1335,7 @@ void RainbowEsp::processBufferedMessage()
 			{
 				uint8_t const networkItem = this->rx_buffer.at(2);
 				if(networkItem >= NUM_NETWORKS || this->networks[networkItem].ssid.empty()) {
-					this->tx_messages.push_back({
+					pushTxMessage({
 						1,
 						static_cast<uint8_t>(fromesp_cmds_t::NETWORK_REGISTERED_DETAILS)
 					});
@@ -1349,7 +1350,7 @@ void RainbowEsp::processBufferedMessage()
 				message.insert(message.end(), this->networks[networkItem].ssid.begin(), this->networks[networkItem].ssid.end());
 				message.insert(message.end(), static_cast<const uint8_t>(this->networks[networkItem].pass.length()));
 				message.insert(message.end(), this->networks[networkItem].pass.begin(), this->networks[networkItem].pass.end());
-				this->tx_messages.push_back(std::move(message));
+				pushTxMessage(std::move(message));
 			}
 			break;
 		case toesp_cmds_t::NETWORK_REGISTER:
@@ -1492,14 +1493,14 @@ void RainbowEsp::processBufferedMessage()
 			UDBG("[Rainbow] ESP received command FILE_STATUS");
 
 			if(this->working_file.active == false) {
-				this->tx_messages.push_back({
+				pushTxMessage({
 					2,
 					static_cast<uint8_t>(fromesp_cmds_t::FILE_STATUS),
 					0
 					});
 			} else {
 				if(this->working_file.accessMode == FileAccessMode::Automatic) {
-					this->tx_messages.push_back({
+					pushTxMessage({
 						5,
 						static_cast<uint8_t>(fromesp_cmds_t::FILE_STATUS),
 						1,
@@ -1511,7 +1512,7 @@ void RainbowEsp::processBufferedMessage()
 					const RainbowFsFile* file = this->GetWorkingFile();
 					if(file == nullptr) {
 						this->working_file.active = false;
-						this->tx_messages.push_back({
+						pushTxMessage({
 							2,
 							static_cast<uint8_t>(fromesp_cmds_t::FILE_STATUS),
 							0
@@ -1527,7 +1528,7 @@ void RainbowEsp::processBufferedMessage()
 						static_cast<uint8_t>(filename.size()),
 						});
 					message.insert(message.end(), filename.begin(), filename.end());
-					this->tx_messages.push_back(std::move(message));
+					pushTxMessage(std::move(message));
 				}
 			}
 			break;
@@ -1537,13 +1538,13 @@ void RainbowEsp::processBufferedMessage()
 			UDBG("[Rainbow] ESP received command FILE_EXISTS");
 
 			if(message_size < 4) {
-				this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_EXISTS), 0 });
+				pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_EXISTS), 0 });
 				break;
 			}
 			uint8_t config = this->rx_buffer.at(2);
 			FileConfig file_config(config);
 			if(!file_config.isValid()) {
-				this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_EXISTS), 0 });
+				pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_EXISTS), 0 });
 				break;
 			}
 			string filename;
@@ -1563,7 +1564,7 @@ void RainbowEsp::processBufferedMessage()
 				exists = findFile(file_config.drive, filename) != nullptr || findPath(file_config.drive, filename);
 			}
 
-			this->tx_messages.push_back({
+			pushTxMessage({
 				2,
 				static_cast<uint8_t>(fromesp_cmds_t::FILE_EXISTS),
 				static_cast<uint8_t>(exists ? 1 : 0)
@@ -1575,13 +1576,13 @@ void RainbowEsp::processBufferedMessage()
 			UDBG("[Rainbow] ESP received command FILE_DELETE");
 
 			if(message_size < 4) {
-				this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_DELETE), static_cast<uint8_t>(file_delete_results_t::MALFORMED_MESSAGE) });
+				pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_DELETE), static_cast<uint8_t>(file_delete_results_t::MALFORMED_MESSAGE) });
 				break;
 			}
 			uint8_t config = this->rx_buffer.at(2);
 			FileConfig file_config(config);
 			if(!file_config.isValid()) {
-				this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_DELETE), static_cast<uint8_t>(file_delete_results_t::MALFORMED_MESSAGE) });
+				pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_DELETE), static_cast<uint8_t>(file_delete_results_t::MALFORMED_MESSAGE) });
 				break;
 			}
 			string filename;
@@ -1593,7 +1594,7 @@ void RainbowEsp::processBufferedMessage()
 					filename = getAutoFilename(path, file);
 				} else {
 					// Invalid path or file
-					this->tx_messages.push_back({
+					pushTxMessage({
 						2,
 						static_cast<uint8_t>(fromesp_cmds_t::FILE_DELETE),
 						static_cast<uint8_t>(file_delete_results_t::INVALID_PATH_OR_FILE)
@@ -1605,14 +1606,14 @@ void RainbowEsp::processBufferedMessage()
 				if(path_length > message_size - 3) break;
 				filename = string(this->rx_buffer.begin() + 4, this->rx_buffer.begin() + 4 + path_length);
 				if(!RainbowFs::IsValidPath(filename)) {
-					this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_DELETE), static_cast<uint8_t>(file_delete_results_t::INVALID_PATH_OR_FILE) });
+					pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_DELETE), static_cast<uint8_t>(file_delete_results_t::INVALID_PATH_OR_FILE) });
 					break;
 				}
 			}
 
 			if(findFile(file_config.drive, filename) == nullptr) {
 				// File does not exist
-				this->tx_messages.push_back({
+				pushTxMessage({
 					2,
 					static_cast<uint8_t>(fromesp_cmds_t::FILE_DELETE),
 					static_cast<uint8_t>(file_delete_results_t::FILE_NOT_FOUND)
@@ -1628,7 +1629,7 @@ void RainbowEsp::processBufferedMessage()
 				saveFileSystem(file_config.drive, this->fsPath + (file_config.drive == RainbowFsTarget::EspFlash ? ".esp.fs" : ".sd.fs"));
 			}
 
-			this->tx_messages.push_back({
+			pushTxMessage({
 				2,
 				static_cast<uint8_t>(fromesp_cmds_t::FILE_DELETE),
 				static_cast<uint8_t>(file_delete_results_t::SUCCESS)
@@ -1655,7 +1656,7 @@ void RainbowEsp::processBufferedMessage()
 		case toesp_cmds_t::FILE_READ:
 			UDBG("[Rainbow] ESP received command FILE_READ");
 			if(message_size != 2) {
-				this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_DATA), 0 });
+				pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_DATA), 0 });
 			} else {
 				if(this->working_file.active) {
 					uint8_t const n = this->rx_buffer.at(2) <= 253 ? this->rx_buffer.at(2) : 253;
@@ -1666,7 +1667,7 @@ void RainbowEsp::processBufferedMessage()
 						this->working_file.offset = this->esp_files[this->working_path_auto][this->working_file_auto].size();
 					}*/
 				} else {
-					this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_DATA), 0 });
+					pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_DATA), 0 });
 				}
 			}
 			break;
@@ -1688,23 +1689,23 @@ void RainbowEsp::processBufferedMessage()
 			UDBG("[Rainbow] ESP received command FILE_COUNT");
 
 			if(message_size < 2) {
-				this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), 0 });
+				pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), 0 });
 				break;
 			}
 			uint8_t config = this->rx_buffer.at(2);
 			FileConfig file_config(config);
 			if(!file_config.isValid()) {
-				this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), 0 });
+				pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), 0 });
 				break;
 			}
 
 			if(file_config.accessMode == FileAccessMode::Automatic) {
 				if(message_size != 3) {
-					this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), 0 });
+					pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), 0 });
 				} else {
 					uint8_t const path = this->rx_buffer.at(3);
 					if(path >= NUM_FILE_PATHS) {
-						this->tx_messages.push_back({
+						pushTxMessage({
 							2,
 							static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT),
 							0
@@ -1717,7 +1718,7 @@ void RainbowEsp::processBufferedMessage()
 							if(findFile(file_config.drive, filename) != nullptr) nb_files++;
 						}
 
-						this->tx_messages.push_back({
+						pushTxMessage({
 							2,
 							static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT),
 							nb_files
@@ -1727,21 +1728,21 @@ void RainbowEsp::processBufferedMessage()
 				}
 			} else {
 				if(message_size < 4) {
-					this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), 0 });
+					pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), 0 });
 					break;
 				}
 				uint8_t pathLength = this->rx_buffer.at(3);
 				if(pathLength > message_size - 3) {
-					this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), 0 });
+					pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), 0 });
 					break;
 				}
 				string path(this->rx_buffer.begin() + 4, this->rx_buffer.begin() + 4 + pathLength);
 				if(path != "/" && !RainbowFs::IsValidPath(path)) {
-					this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), 0 });
+					pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), 0 });
 					break;
 				}
 				vector<DirectoryItem> files = GetDirectoryItems(getFileSystem(file_config.drive), path, 0);
-				this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), static_cast<uint8_t>(min<size_t>(files.size(), 255)) });
+				pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_COUNT), static_cast<uint8_t>(min<size_t>(files.size(), 255)) });
 			}
 
 			break;
@@ -1750,13 +1751,13 @@ void RainbowEsp::processBufferedMessage()
 			UDBG("[Rainbow] ESP received command FILE_GET_LIST");
 
 			if(message_size < 2) {
-				this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
+				pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
 				break;
 			}
 			uint8_t config = this->rx_buffer.at(2);
 			FileConfig file_config(config);
 			if(!file_config.isValid()) {
-				this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
+				pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
 				break;
 			}
 
@@ -1765,7 +1766,7 @@ void RainbowEsp::processBufferedMessage()
 					vector<uint8_t> existing_files;
 					uint8_t const path = this->rx_buffer.at(3);
 					if(path >= NUM_FILE_PATHS) {
-						this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
+						pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
 						break;
 					}
 					uint8_t page_size = NUM_FILES;
@@ -1805,24 +1806,24 @@ void RainbowEsp::processBufferedMessage()
 						static_cast<uint8_t>(existing_files.size())
 						});
 					message.insert(message.end(), existing_files.begin(), existing_files.end());
-					this->tx_messages.push_back(std::move(message));
+					pushTxMessage(std::move(message));
 				} else {
-					this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
+					pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
 				}
 			} else {
 				if(message_size < 5) {
-					this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
+					pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
 					break;
 				}
 				uint8_t fileTypes = this->rx_buffer.at(3);
 				uint8_t pathLength = this->rx_buffer.at(4);
 				if(fileTypes > 2 || pathLength > message_size - 4) {
-					this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
+					pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
 					break;
 				}
 				string path(this->rx_buffer.begin() + 5, this->rx_buffer.begin() + 5 + pathLength);
 				if(path != "/" && !RainbowFs::IsValidPath(path)) {
-					this->tx_messages.push_back({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
+					pushTxMessage({ 2, static_cast<uint8_t>(fromesp_cmds_t::FILE_LIST), 0 });
 					break;
 				}
 				uint8_t pageSize = 12;
@@ -1843,19 +1844,19 @@ void RainbowEsp::processBufferedMessage()
 					response[0] = static_cast<uint8_t>(response[0] + item.name.size() + 1);
 					response[2]++;
 				}
-				this->tx_messages.push_back(std::move(response));
+				pushTxMessage(std::move(response));
 			}
 			break;
 		}
 		case toesp_cmds_t::FILE_GET_FREE_ID:
 			UDBG("[Rainbow] ESP received command FILE_GET_FREE_ID");
 			if(message_size != 3) {
-				this->tx_messages.push_back({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_ID) });
+				pushTxMessage({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_ID) });
 			} else {
 				uint8_t const driveValue = this->rx_buffer.at(2);
 				uint8_t const path = this->rx_buffer.at(3);
 				if(driveValue > 1 || path >= NUM_FILE_PATHS) {
-					this->tx_messages.push_back({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_ID) });
+					pushTxMessage({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_ID) });
 					break;
 				}
 				RainbowFsTarget drive = driveValue == 0 ? RainbowFsTarget::EspFlash : RainbowFsTarget::SdCard;
@@ -1868,14 +1869,14 @@ void RainbowEsp::processBufferedMessage()
 
 				if(i != NUM_FILES) {
 					// Free file ID found
-					this->tx_messages.push_back({
+					pushTxMessage({
 						2,
 						static_cast<uint8_t>(fromesp_cmds_t::FILE_ID),
 						i,
 						});
 				} else {
 					// Free file ID not found
-					this->tx_messages.push_back({
+					pushTxMessage({
 						1,
 						static_cast<uint8_t>(fromesp_cmds_t::FILE_ID)
 						});
@@ -1886,13 +1887,13 @@ void RainbowEsp::processBufferedMessage()
 		{
 			UDBG("[Rainbow] ESP received command FILE_GET_FS_INFO");
 			if(message_size != 2) {
-				this->tx_messages.push_back({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_FS_INFO) });
+				pushTxMessage({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_FS_INFO) });
 				break;
 			}
 			uint8_t config = this->rx_buffer.at(2);
 			FileConfig file_config(config);
 			if(!file_config.isValid()) {
-				this->tx_messages.push_back({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_FS_INFO) });
+				pushTxMessage({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_FS_INFO) });
 				break;
 			}
 			uint64_t free = 0;
@@ -1907,7 +1908,7 @@ void RainbowEsp::processBufferedMessage()
 				free_pct = ((ESP_FLASH_SIZE - used) * 100) / ESP_FLASH_SIZE;
 				used_pct = 100 - free_pct; // (used * 100) / ESP_FLASH_SIZE;
 
-				this->tx_messages.push_back({
+				pushTxMessage({
 					27,
 					static_cast<uint8_t>(fromesp_cmds_t::FILE_FS_INFO),
 					(ESP_FLASH_SIZE >> 56) & 0xff,
@@ -1947,7 +1948,7 @@ void RainbowEsp::processBufferedMessage()
 					free_pct = ((SD_CARD_SIZE - used) * 100) / SD_CARD_SIZE;
 					used_pct = 100 - free_pct; // (used * 100) / SD_CARD_SIZE;
 
-					this->tx_messages.push_back({
+					pushTxMessage({
 						27,
 						static_cast<uint8_t>(fromesp_cmds_t::FILE_FS_INFO),
 						(SD_CARD_SIZE >> 56) & 0xff,
@@ -1980,7 +1981,7 @@ void RainbowEsp::processBufferedMessage()
 					break;
 				}
 			}
-			this->tx_messages.push_back({
+			pushTxMessage({
 				1,
 				static_cast<uint8_t>(fromesp_cmds_t::FILE_FS_INFO)
 			});
@@ -1991,17 +1992,17 @@ void RainbowEsp::processBufferedMessage()
 			UDBG("[Rainbow] ESP received command FILE_GET_INFO");
 
 			if(message_size < 4) {
-				this->tx_messages.push_back({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_INFO) });
+				pushTxMessage({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_INFO) });
 				break;
 			}
 			uint8_t config = this->rx_buffer.at(2);
 			FileConfig file_config(config);
 			if(!file_config.isValid()) {
-				this->tx_messages.push_back({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_INFO) });
+				pushTxMessage({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_INFO) });
 				break;
 			}
 			if(file_config.drive == RainbowFsTarget::SdCard && !isSdCardFilePresent) {
-				this->tx_messages.push_back({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_INFO) });
+				pushTxMessage({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_INFO) });
 				break;
 			}
 			string filename;
@@ -2018,12 +2019,12 @@ void RainbowEsp::processBufferedMessage()
 
 			RainbowFsFile* file = filename.empty() ? nullptr : findFile(file_config.drive, filename);
 			if(file == nullptr) {
-				this->tx_messages.push_back({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_INFO) });
+				pushTxMessage({ 1, static_cast<uint8_t>(fromesp_cmds_t::FILE_INFO) });
 				break;
 			}
 			uint32_t file_crc32 = CalcCRC32(0L, file->data.data(), static_cast<uint32>(file->data.size()));
 			size_t file_size = file->data.size();
-			this->tx_messages.push_back({
+			pushTxMessage({
 				9, static_cast<uint8_t>(fromesp_cmds_t::FILE_INFO),
 				static_cast<uint8_t>((file_crc32 >> 24) & 0xff), static_cast<uint8_t>((file_crc32 >> 16) & 0xff),
 				static_cast<uint8_t>((file_crc32 >> 8) & 0xff), static_cast<uint8_t>(file_crc32 & 0xff),
@@ -2171,7 +2172,7 @@ uint8_t RainbowEsp::readFile(uint8_t n)
 	const RainbowFsFile* file = this->GetWorkingFile();
 	if(file == nullptr) {
 		this->working_file.active = false;
-		this->tx_messages.push_back({
+		pushTxMessage({
 			2,
 			static_cast<uint8_t>(fromesp_cmds_t::FILE_DATA),
 			0
@@ -2198,7 +2199,7 @@ uint8_t RainbowEsp::readFile(uint8_t n)
 		static_cast<uint8_t>(data_size)
 	});
 	message.insert(message.end(), data_begin, data_end);
-	this->tx_messages.push_back(std::move(message));
+	pushTxMessage(std::move(message));
 	return static_cast<uint8_t>(data_size);
 }
 
@@ -2478,7 +2479,7 @@ deque<uint8_t> RainbowEsp::read_socket(int& socket, bool isPersistentConnection)
 
 void RainbowEsp::receiveDataFromServer()
 {
-	if(secureConnection && !secureConnection->poll(tx_messages)) {
+	if(secureConnection && !secureConnection->poll(*this)) {
 		secureConnection.reset();
 	}
 
@@ -2486,7 +2487,7 @@ void RainbowEsp::receiveDataFromServer()
 	if(this->tcp_socket != -1) {
 		deque<uint8_t> message = read_socket(this->tcp_socket, true);
 		if(!message.empty()) {
-			this->tx_messages.push_back(std::move(message));
+			pushTxMessage(std::move(message));
 		}
 	}
 
@@ -2494,7 +2495,7 @@ void RainbowEsp::receiveDataFromServer()
 	if(this->udp_socket != -1) {
 		deque<uint8_t> message = read_socket(this->udp_socket, false);
 		if(!message.empty()) {
-			this->tx_messages.push_back(std::move(message));
+			pushTxMessage(std::move(message));
 		}
 	}
 }
@@ -2727,7 +2728,7 @@ void RainbowEsp::receivePingResult()
 	ping_lost = result.lost;
 	ping_status = ping_result_status_t::DONE;
 	if(ping_mode == PingMode::Legacy) {
-		tx_messages.push_back({ 5, static_cast<uint8_t>(fromesp_cmds_t::SERVER_PING), ping_min, ping_max, ping_avg, ping_lost });
+		pushTxMessage({ 5, static_cast<uint8_t>(fromesp_cmds_t::SERVER_PING), ping_min, ping_max, ping_avg, ping_lost });
 	}
 }
 
@@ -2772,7 +2773,7 @@ std::pair<bool, sockaddr> RainbowEsp::resolve_address(string address, uint16_t p
 void RainbowEsp::sendDownloadResult(file_download_results_t result, int code)
 {
 	uint16_t value = static_cast<uint16_t>(code);
-	tx_messages.push_back({
+	pushTxMessage({
 		4, static_cast<uint8_t>(fromesp_cmds_t::FILE_DOWNLOAD), static_cast<uint8_t>(result),
 		static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)
 	});
