@@ -28,6 +28,7 @@ build
 /vc/userconfig/scmrev.h
 /vc/fceux.zip
 /vc/fceux64.zip
+/vc/vcpkg_installed/
 /vcpkg/vcpkg_installed
 __pycache__/
 
