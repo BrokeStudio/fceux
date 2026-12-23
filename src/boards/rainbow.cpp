@@ -1927,7 +1927,6 @@ static void RainbowPower(void)
 	{
 		FPGA_RAM[i] = bootrom_chr[i];
 	}
-
 }
 
 static void RainbowClose(void)
@@ -2286,19 +2285,20 @@ void RAINBOW_Init(CartInfo *info)
 		openBusNT[offset] = static_cast<uint8>(offset);
 
 	// WRAM
-	if (info->wram_size != 0)
+	const uint32 wram_size = info->wram_size + info->battery_wram_size;
+	if (wram_size != 0)
 	{
-		if (info->wram_size > 0x80000)
+		if (wram_size > 0x80000)
 		{
 			WRAMSIZE = 0x80000; // maximum is 512KiB
 		}
-		else if (info->wram_size < 0x8000)
+		else if (wram_size < 0x8000)
 		{
 			WRAMSIZE = 0x8000; // minimum is 32Kib
 		}
 		else
 		{
-			WRAMSIZE = info->wram_size & 0xF8000; // we need this to match the hardware as close as possible
+			WRAMSIZE = wram_size & 0xF8000; // we need this to match the hardware as close as possible
 		}
 
 		if (WRAMSIZE != 0)
