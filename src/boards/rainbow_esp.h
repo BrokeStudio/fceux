@@ -11,15 +11,15 @@
 #include <fstream>
 #include <chrono>
 
-using std::pair;
 using std::array;
-using std::vector;
-using std::min;
-using std::max;
-using std::ifstream;
-using std::ofstream;
-using std::string;
 using std::deque;
+using std::ifstream;
+using std::max;
+using std::min;
+using std::ofstream;
+using std::pair;
+using std::string;
+using std::vector;
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -91,7 +91,6 @@ struct FileConfig
 		config = _config;
 		accessMode = (_config & static_cast<uint8_t>(flags_t::ACCESS_MODE_MASK)) == 0 ? FileAccessMode::Automatic : FileAccessMode::Manual;
 		drive = (_config & static_cast<uint8_t>(flags_t::DESTINATION_MASK)) == 0 ? RainbowFsTarget::EspFlash : RainbowFsTarget::SdCard;
-
 	}
 };
 
@@ -501,12 +500,10 @@ private:
 	sockaddr server_addr;
 
 	int tcp_socket = -1;
-	struct SecureConnection;
-	std::unique_ptr<SecureConnection> secureConnection;
+	struct SecureTcpConnection;
+	std::unique_ptr<SecureTcpConnection> secureTcpConnection;
 
 	bool msg_first_byte = true;
 	uint16_t msg_length = 0;
 	uint8_t last_byte_read = 0;
-
-	//CURL* curl_handle = nullptr;
 };

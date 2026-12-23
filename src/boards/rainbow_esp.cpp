@@ -191,7 +191,7 @@ const RainbowFsFile* RainbowEsp::GetWorkingFile() const
 	return working_file.active ? getFileSystem(working_file.drive).FindFile(working_file.path) : nullptr;
 }
 
-struct RainbowEsp::SecureConnection
+struct RainbowEsp::SecureTcpConnection
 {
 	CURL* client = curl_easy_init();
 	CURLM* multi = curl_multi_init();
@@ -199,7 +199,7 @@ struct RainbowEsp::SecureConnection
 	deque<vector<uint8_t>> pending;
 	size_t offset = 0;
 
-	~SecureConnection()
+	~SecureTcpConnection()
 	{
 		if(multi && client) curl_multi_remove_handle(multi, client);
 		if(client) curl_easy_cleanup(client);
@@ -979,7 +979,7 @@ void RainbowEsp::processBufferedMessage()
 					status = (this->tcp_socket != -1); // Considere server connection ok if we created a socket
 					break;
 				case server_protocol_t::TCP_SECURED:
-					status = secureConnection && secureConnection->connected;
+					status = secureTcpConnection && secureTcpConnection->connected;
 					break;
 				case server_protocol_t::UDP:
 				case server_protocol_t::UDP_POOL:
@@ -1026,7 +1026,7 @@ void RainbowEsp::processBufferedMessage()
 				if(requested_protocol > server_protocol_t::UDP_POOL) {
 					UDBG("[Rainbow] SERVER_SET_PROTOCOL: unknown protocol (" + std::to_string(static_cast<unsigned int>(requested_protocol)) + ")");
 				} else {
-					if(requested_protocol != active_protocol && (secureConnection || requested_protocol == server_protocol_t::TCP_SECURED)) {
+					if(requested_protocol != active_protocol && (secureTcpConnection || requested_protocol == server_protocol_t::TCP_SECURED)) {
 						closeConnection();
 					}
 					this->active_protocol = requested_protocol;
@@ -1160,8 +1160,8 @@ void RainbowEsp::processBufferedMessage()
 					this->sendTcpDataToServer(payload_begin, payload_end);
 					break;
 				case server_protocol_t::TCP_SECURED:
-					if(secureConnection && payload_size && secureConnection->pending.size() < RX_BUF_SIZE) {
-						secureConnection->pending.emplace_back(payload_begin, payload_end);
+					if(secureTcpConnection && payload_size && secureTcpConnection->pending.size() < RX_BUF_SIZE) {
+						secureTcpConnection->pending.emplace_back(payload_begin, payload_end);
 					}
 					break;
 				case server_protocol_t::UDP:
@@ -2479,8 +2479,8 @@ deque<uint8_t> RainbowEsp::read_socket(int& socket, bool isPersistentConnection)
 
 void RainbowEsp::receiveDataFromServer()
 {
-	if(secureConnection && !secureConnection->poll(*this)) {
-		secureConnection.reset();
+	if(secureTcpConnection && !secureTcpConnection->poll(*this)) {
+		secureTcpConnection.reset();
 	}
 
 	// TCP
@@ -2503,12 +2503,12 @@ void RainbowEsp::receiveDataFromServer()
 void RainbowEsp::onStateRestore()
 {
 	// A TLS session cannot be reused across a state load.
-	if(secureConnection) closeConnection();
+	if(secureTcpConnection) closeConnection();
 }
 
 void RainbowEsp::closeConnection()
 {
-	secureConnection.reset();
+	secureTcpConnection.reset();
 
 	// Close TCP socket
 	CloseSocket(this->tcp_socket);
@@ -2544,9 +2544,9 @@ void RainbowEsp::openConnection()
 		}
 	} else if(this->active_protocol == server_protocol_t::TCP_SECURED) {
 		if(!InitializeCurl()) return;
-		secureConnection = std::make_unique<SecureConnection>();
-		if(!secureConnection->start(server_settings_address, server_settings_port)) {
-			secureConnection.reset();
+		secureTcpConnection = std::make_unique<SecureTcpConnection>();
+		if(!secureTcpConnection->start(server_settings_address, server_settings_port)) {
+			secureTcpConnection.reset();
 		}
 	} else if(this->active_protocol == server_protocol_t::UDP || this->active_protocol == server_protocol_t::UDP_POOL) {
 
@@ -2781,7 +2781,7 @@ void RainbowEsp::sendDownloadResult(file_download_results_t result, int code)
 
 void RainbowEsp::startDownload(const string& url, RainbowFsTarget drive, const string& filename)
 {
-	if(download || (url.compare(0, 8, "https://") == 0 && secureConnection)) {
+	if(download || (url.compare(0, 8, "https://") == 0 && secureTcpConnection)) {
 		sendDownloadResult(file_download_results_t::TCP_CONNECTION_ACTIVE);
 		return;
 	}
